@@ -1,7 +1,8 @@
 use huddle_core::act::{self, Target};
 use huddle_core::config::{self, Config};
+use huddle_core::launch;
 use huddle_core::voice::{agents_path, Voices};
-use huddle_core::{apply, clear_pending, end_session, holds, prune, set_git, set_usage, tail_usage, tick, Session, State};
+use huddle_core::{add_placeholder, apply, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_usage, tail_usage, tick, Session, State};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -210,6 +211,40 @@ fn jump(s: tauri::State<Shared>, id: String) -> Result<(), String> {
     }
 }
 
+fn launched_file() -> PathBuf {
+    state_file().with_file_name("launched")
+}
+
+/// Picker list: directories of sessions in state, past `~/.claude/projects` folders and recent launches, newest first.
+#[tauri::command]
+fn recent_dirs(s: tauri::State<Shared>) -> Vec<String> {
+    let mut all: Vec<(String, u64)> = s.lock().unwrap().iter().map(|x| (x.cwd.clone(), x.updated_at)).collect();
+    all.extend(launch::project_dirs(&PathBuf::from(env::var("HOME").unwrap_or_default()).join(".claude/projects")));
+    all.extend(launch::parse_remembered(&fs::read_to_string(launched_file()).unwrap_or_default()));
+    launch::merge_recent(all, |p| std::path::Path::new(p).is_dir())
+}
+
+#[tauri::command]
+fn complete_path(typed: String) -> Vec<String> {
+    launch::complete(&typed)
+}
+
+#[tauri::command]
+fn new_session(app: AppHandle, sh: tauri::State<Shared>, dir: String, model: String, prompt: String) -> Result<String, String> {
+    let name = launch::launch(&dir, model.trim(), prompt.trim())?;
+    if let Ok(pane) = act::tmux(&["display-message", "-p", "-t", &format!("={name}:"), "#{pane_id}"]) {
+        let mut s = sh.lock().unwrap();
+        add_placeholder(&mut s, &name, &launch::expand(&dir), &pane, now());
+        persist_and_emit(&app, &s);
+    }
+    let f = launched_file();
+    if let Some(d) = f.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let _ = fs::write(&f, launch::remember(&fs::read_to_string(&f).unwrap_or_default(), &launch::expand(&dir), now()));
+    Ok(name)
+}
+
 #[tauri::command]
 fn close_session(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waiting>, id: String) -> Result<(), String> {
     let x = s.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or("unknown session")?;
@@ -325,7 +360,7 @@ fn main() {
                 set_shown(w.app_handle(), false);
             }
         })
-        .invoke_handler(tauri::generate_handler![get_sessions, answer, jump, close_session, get_muted, toggle_mute, get_theme, get_filter, set_filter, get_flag, set_flag, open_url])
+        .invoke_handler(tauri::generate_handler![get_sessions, answer, jump, close_session, get_muted, toggle_mute, get_theme, get_filter, set_filter, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session])
         .setup(move |app| {
             let h = app.handle().clone();
             let toggle = MenuItem::with_id(app, "toggle", "Show / Hide", true, None::<&str>)?;
@@ -360,6 +395,8 @@ fn main() {
                 let mut s = shared.lock().unwrap();
                 let n = s.len();
                 prune(&mut s, now());
+                // A launched tmux session that vanished (killed before any hook) leaves no card behind.
+                s.retain(|x| x.id.strip_prefix(PLACEHOLDER).is_none_or(|n| act::tmux(&["has-session", "-t", &format!("={n}")]).is_ok()));
                 // Long-run / stalled chips depend on the clock, not on events: refresh them here instead of polling faster.
                 if tick(&mut s, now()) || s.len() != n {
                     persist_and_emit(&h, &s);
