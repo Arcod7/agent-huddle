@@ -4,7 +4,7 @@ use huddle_core::config::{self, clamp_size, Config, Size};
 use huddle_core::launch;
 use huddle_core::summarize::{self, Cache};
 use huddle_core::voice::{agents_path, Voices};
-use huddle_core::{add_placeholder, apply, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_usage, tail_usage, tick, Session, State};
+use huddle_core::{add_placeholder, apply, apply_statusline, Usage, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_refs, set_usage, tail_usage, tick, Session, State};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -18,6 +18,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, LogicalSize, Manager, WindowEvent};
 
 type Shared = Arc<Mutex<Vec<Session>>>;
+/// Account-wide limits from the status line (latest event wins; not persisted: unknown until the next one).
+type UsageState = Arc<Mutex<Usage>>;
 type Summaries = Arc<Mutex<Cache>>;
 /// Blocked PermissionRequest hooks: session id -> (request_id, connection awaiting one reply line).
 type Waiting = Arc<Mutex<HashMap<String, (String, UnixStream)>>>;
@@ -244,6 +246,11 @@ fn persist_and_emit(app: &AppHandle, sessions: &[Session]) {
 }
 
 #[tauri::command]
+fn get_usage(u: tauri::State<UsageState>) -> Usage {
+    *u.lock().unwrap()
+}
+
+#[tauri::command]
 fn get_sessions(s: tauri::State<Shared>) -> Vec<Session> {
     s.lock().unwrap().clone()
 }
@@ -392,6 +399,21 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voi
             let clone = conn.try_clone();
             for line in BufReader::new(conn).lines().map_while(Result::ok) {
                 let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                if ev["event"] == "StatusLine" {
+                    // Not a hook event: it must never reach `apply` (it would clear a pending dialog).
+                    let usage = app.state::<UsageState>();
+                    let (mut s, mut u) = (shared.lock().unwrap(), usage.lock().unwrap());
+                    let key = |s: &[Session]| s.iter().map(|x| (x.ctx_pct, x.model.clone())).collect::<Vec<_>>();
+                    let (before, ub) = (key(&s), *u);
+                    apply_statusline(&mut u, &mut s, &ev, now());
+                    if *u != ub {
+                        let _ = app.emit("usage", *u);
+                    }
+                    if key(&s) != before {
+                        persist_and_emit(&app, &s);
+                    }
+                    continue;
+                }
                 voices.lock().unwrap().tag(&mut ev);
                 let (sid, name) = (ev["session_id"].as_str().unwrap_or(""), ev["event"].as_str().unwrap_or(""));
                 // Same rule as the reducer: subagent events and Notification do not answer the dialog.
@@ -420,7 +442,21 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voi
                     set_usage(&mut s, sid, &m, n);
                 }
                 if let Some(g) = git {
-                    set_git(&mut s, sid, g.clone().map(|g| g.0), g.is_some_and(|g| g.1));
+                    let branch = g.clone().map(|g| g.0);
+                    if set_git(&mut s, sid, branch.clone(), g.is_some_and(|g| g.1)) {
+                        // Once per branch change, off the event thread: gh may take seconds.
+                        if let (Some(b), Some(cwd)) = (branch, s.iter().find(|x| x.id == sid).map(|x| x.cwd.clone())) {
+                            let (app, shared, sid) = (app.clone(), shared.clone(), sid.to_string());
+                            thread::spawn(move || {
+                                let (issue, pr) = act::gh_lookup(&cwd, &b);
+                                if issue.is_some() || pr.is_some() {
+                                    let mut s = shared.lock().unwrap();
+                                    set_refs(&mut s, &sid, &b, issue, pr);
+                                    persist_and_emit(&app, &s);
+                                }
+                            });
+                        }
+                    }
                 }
                 let after = s.iter().find(|x| x.id == sid).map_or((None, false), mark);
                 let note = s.iter().find(|x| x.id == sid).filter(|_| after.0.is_some() && after.0 != before.0)
@@ -476,6 +512,7 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::SIZE).build())
         .manage(Cur(Mutex::new((Size::Medium, (340.0, 560.0), (340.0, 560.0), std::time::Instant::now()))))
         .manage(shared.clone())
+        .manage(UsageState::default())
         .manage(waiting.clone())
         .manage(Summaries::default())
         .manage(cfg)
@@ -498,7 +535,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![get_sessions, answer, jump, close_session, get_muted, toggle_mute, get_theme, get_filter, set_filter, get_size, size_step, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, summarize, digest, demo_mode])
+        .invoke_handler(tauri::generate_handler![get_sessions, get_usage, answer, jump, close_session, get_muted, toggle_mute, get_theme, get_filter, set_filter, get_size, size_step, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, summarize, digest, demo_mode])
         .setup(move |app| {
             let h = app.handle().clone();
             let toggle = MenuItem::with_id(app, "toggle", "Show / Hide", true, None::<&str>)?;

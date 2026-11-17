@@ -272,7 +272,7 @@ fn every_needs_you_signal_gets_its_tag() {
 
 #[test]
 fn needs_clear_on_next_activity() {
-    for case in ["form-elicitation", "login-auth", "waiting", "reply"] {
+    for case in ["form-elicitation", "login-auth", "reply"] {
         let e = include_str!("../../tests/fixtures/needs.ndjson").lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|e| e["_case"] == case).unwrap();
         let mut v = vec![];
         apply(&mut v, &e, 1);
@@ -530,4 +530,177 @@ fn summariser_run_never_shows_and_transcript_is_kept() {
     apply(&mut v, &ev_s("a", "UserPromptSubmit", serde_json::json!({"prompt": "x", "transcript_path": "/t/a.jsonl"})), 1);
     apply(&mut v, &ev_s("a", "Stop", serde_json::json!({})), 2);
     assert_eq!(v[0].transcript.as_deref(), Some("/t/a.jsonl"));
+}
+
+fn sl(id: &str, with_limits: bool) -> Value {
+    let mut v = serde_json::json!({"event": "StatusLine", "session_id": id, "model": {"display_name": "Opus"}, "context_window": {"used_percentage": 62.4}});
+    if with_limits {
+        v["rate_limits"] = serde_json::json!({"five_hour": {"used_percentage": 45.0, "resets_at": 5000}, "seven_day": {"used_percentage": 46.0, "resets_at": 90000}});
+    }
+    v
+}
+
+#[test]
+fn statusline_sets_exact_model_and_context() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    let mut u = Usage::default();
+    apply_statusline(&mut u, &mut v, &sl(&id, false), 3000);
+    assert_eq!((v[0].model.as_deref(), v[0].ctx_pct, v[0].ctx_exact_at), (Some("Opus"), Some(62), Some(3000)));
+}
+
+#[test]
+fn statusline_updates_account_usage() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    let mut u = Usage::default();
+    apply_statusline(&mut u, &mut v, &sl(&id, true), 3000);
+    let f = u.five_hour.unwrap();
+    assert_eq!((f.pct, f.resets_at, f.at), (45.0, 5000, 3000));
+    assert_eq!(u.seven_day.unwrap().pct, 46.0);
+}
+
+#[test]
+fn statusline_without_rate_limits_keeps_usage() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    let mut u = Usage::default();
+    apply_statusline(&mut u, &mut v, &sl(&id, true), 3000);
+    let before = u;
+    apply_statusline(&mut u, &mut v, &sl(&id, false), 3100);
+    assert_eq!(u, before);
+}
+
+#[test]
+fn transcript_usage_ignored_while_statusline_fresh() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    apply_statusline(&mut Usage::default(), &mut v, &sl(&id, false), 3000);
+    v[0].updated_at = 3200; // 200 s after the status line
+    set_usage(&mut v, &id, "claude-haiku-4-5", 20_000);
+    assert_eq!((v[0].model.as_deref(), v[0].ctx_pct), (Some("Opus"), Some(62)));
+    v[0].updated_at = 3301;
+    set_usage(&mut v, &id, "claude-haiku-4-5", 20_000);
+    assert_eq!((v[0].model.as_deref(), v[0].ctx_pct), (Some("haiku-4-5"), Some(10)));
+}
+
+#[test]
+fn statusline_for_unknown_session_only_updates_usage() {
+    let mut v = run(2);
+    let mut u = Usage::default();
+    apply_statusline(&mut u, &mut v, &sl("nope", true), 3000);
+    assert_eq!(v.len(), 1);
+    assert!(u.five_hour.is_some() && v[0].ctx_exact_at.is_none());
+}
+
+fn evk(id: &str, name: &str, k: &str, v: &str) -> Value {
+    serde_json::json!({"session_id": id, "event": name, k: v})
+}
+
+#[test]
+fn prompt_and_reply_form_exchanges() {
+    let mut v = vec![];
+    apply(&mut v, &evk("e", "UserPromptSubmit", "prompt", "fix the bug"), 10);
+    assert_eq!((v[0].exchanges.len(), v[0].exchanges[0].reply.clone()), (1, None));
+    apply(&mut v, &evk("e", "Stop", "last_assistant_message", "Fixed.\n\nSee `a.rs`."), 20);
+    let x = &v[0].exchanges[0];
+    assert_eq!((x.prompt.as_str(), x.reply.as_deref(), x.at), ("fix the bug", Some("Fixed.\n\nSee `a.rs`."), 10));
+}
+
+#[test]
+fn exchanges_keep_last_three() {
+    let mut v = vec![];
+    for i in 0..5 {
+        apply(&mut v, &evk("e", "UserPromptSubmit", "prompt", &format!("p{i}")), i);
+        apply(&mut v, &evk("e", "Stop", "last_assistant_message", &format!("r{i}")), i);
+    }
+    let p: Vec<_> = v[0].exchanges.iter().map(|x| x.prompt.as_str()).collect();
+    assert_eq!(p, ["p2", "p3", "p4"]);
+}
+
+#[test]
+fn reply_capped_at_4096_bytes_on_char_boundary() {
+    let mut v = vec![];
+    apply(&mut v, &evk("e", "UserPromptSubmit", "prompt", "go"), 1);
+    apply(&mut v, &evk("e", "Stop", "last_assistant_message", &"é".repeat(3000)), 2); // 6000 bytes
+    let r = v[0].exchanges[0].reply.as_deref().unwrap();
+    assert!(r.len() <= 4096 && r.len() > 4090 && r.chars().all(|c| c == 'é'));
+}
+
+#[test]
+fn set_git_reports_branch_change_once_and_derives_issue() {
+    let mut v = vec![];
+    apply(&mut v, &evk("g", "SessionStart", "cwd", "/a/b"), 1);
+    assert!(set_git(&mut v, "g", Some("13-new-session".into()), false));
+    assert_eq!(v[0].issue.as_ref().map(|r| r.number), Some(13));
+    assert!(!set_git(&mut v, "g", Some("13-new-session".into()), false), "same branch: no second gh lookup");
+    assert!(set_git(&mut v, "g", Some("main".into()), false));
+    assert!(v[0].issue.is_none() && v[0].pr.is_none());
+    assert!(!set_git(&mut v, "g", None, false) || v[0].branch.is_none());
+}
+
+#[test]
+fn refs_from_gh_apply_only_to_the_same_branch() {
+    let mut v = vec![];
+    apply(&mut v, &evk("g", "SessionStart", "cwd", "/a/b"), 1);
+    set_git(&mut v, "g", Some("13-x".into()), false);
+    let r = Ref { number: 16, url: Some("u".into()), title: Some("t".into()), state: Some("open".into()) };
+    set_refs(&mut v, "g", "other", None, Some(r.clone()));
+    assert!(v[0].pr.is_none());
+    set_refs(&mut v, "g", "13-x", None, Some(r));
+    assert_eq!(v[0].pr.as_ref().map(|r| r.number), Some(16));
+    assert_eq!(v[0].issue.as_ref().map(|r| r.number), Some(13), "an absent gh issue keeps the branch-derived one");
+}
+
+#[test]
+fn gh_pr_create_output_sets_pr_ref() {
+    let mut v = vec![];
+    let e = serde_json::json!({"session_id": "p", "event": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "tool_response": {"stdout": "https://github.com/o/r/pull/22\n"}});
+    apply(&mut v, &e, 1);
+    let pr = v[0].pr.as_ref().unwrap();
+    assert_eq!((pr.number, pr.url.as_deref(), pr.state.as_deref()), (22, Some("https://github.com/o/r/pull/22"), Some("open")));
+}
+
+fn fam<'a>(s: &'a Session, label: &str) -> &'a str {
+    &s.chips.iter().find(|c| c.label == label).unwrap_or_else(|| panic!("no chip {label}: {:?}", s.chips)).family
+}
+
+#[test]
+fn chip_families() {
+    let mut v = vec![];
+    apply(&mut v, &serde_json::json!({"session_id": "f", "event": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": "cargo test"}}), 1);
+    apply(&mut v, &serde_json::json!({"session_id": "f", "event": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": "/a/b.rs"}}), 2);
+    set_git(&mut v, "f", Some("main".into()), false);
+    let s = &v[0];
+    assert_eq!((fam(s, "Tests fail"), fam(s, "main"), fam(s, "1 file")), ("status", "info", "info"));
+    let mut v = vec![];
+    apply(&mut v, &serde_json::json!({"session_id": "f", "event": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": []}, "request_id": "r"}), 1);
+    assert_eq!(fam(&v[0], "Choice"), "need");
+    // waiting for the next prompt is a status, never a need
+    let mut v = vec![];
+    apply(&mut v, &serde_json::json!({"session_id": "f", "event": "Notification", "notification_type": "idle_prompt"}), 1);
+    assert!(v[0].need().is_none());
+    assert_eq!(fam(&v[0], "Waiting"), "status");
+}
+
+#[test]
+fn stale_statusline_yields_to_transcript_and_marks_it_estimated() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    apply_statusline(&mut Usage::default(), &mut v, &sl(&id, false), 3000);
+    v[0].updated_at = 3301;
+    set_usage(&mut v, &id, "claude-haiku-4-5", 20_000);
+    assert_eq!(v[0].ctx_exact_at, None);
+}
+
+#[test]
+fn statusline_window_size_drives_the_fallback_percentage() {
+    let mut v = run(2);
+    let id = v[0].id.clone();
+    let mut e = sl(&id, false);
+    e["context_window"]["context_window_size"] = serde_json::json!(1_000_000);
+    apply_statusline(&mut Usage::default(), &mut v, &e, 3000);
+    v[0].updated_at = 3301;
+    set_usage(&mut v, &id, "claude-opus-4-7", 150_000); // no "1m" in the id, under 200k: window still 1M
+    assert_eq!(v[0].ctx_pct, Some(15));
 }
