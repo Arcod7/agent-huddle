@@ -49,6 +49,26 @@ pub fn kwin_script(pids: &[u64]) -> String {
     )
 }
 
+/// Branch and whether `cwd` is a linked worktree (`.git` is a file), found by walking up to the nearest `.git`.
+pub fn git_head(cwd: &str) -> Option<(String, bool)> {
+    let dot = std::path::Path::new(cwd).ancestors().map(|d| d.join(".git")).find(|g| g.exists())?;
+    let (dir, wt) = match fs::read_to_string(&dot) {
+        Ok(f) => (std::path::PathBuf::from(f.strip_prefix("gitdir:")?.trim()), true), // linked worktree: `.git` is a file
+        Err(_) => (dot, false),
+    };
+    Some((crate::head_branch(&fs::read_to_string(dir.join("HEAD")).ok()?), wt))
+}
+
+/// Last `n` bytes of a file (transcripts are big; only the tail has the latest usage).
+pub fn read_tail(path: &str, n: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    f.seek(SeekFrom::End(-(n.min(f.metadata().ok()?.len()) as i64))).ok()?;
+    let mut b = vec![];
+    f.take(n).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into())
+}
+
 pub fn run(cmd: &mut Command) -> Result<String, String> {
     let o = cmd.output().map_err(|e| e.to_string())?;
     if o.status.success() {
@@ -82,6 +102,35 @@ pub fn jump_tmux(pane: &str) -> Result<(), String> {
     let clients = tmux(&["list-clients", "-F", "#{client_pid} #{client_tty} #{session_id}"])?;
     let (pid, tty) = pick_client(&clients, &sid).ok_or("no tmux client attached")?;
     tmux(&["switch-client", "-c", tty, "-t", pane])?;
+    raise(&ancestors(pid, parent_of))
+}
+
+/// Most recently active tmux client (the one the user is looking at). Input: `activity pid tty session_id` lines.
+pub fn current_client(clients: &str) -> Option<(u64, &str, &str)> {
+    clients.lines().filter_map(|l| {
+        let mut f = l.split_whitespace();
+        Some((f.next()?.parse::<u64>().ok()?, f.next()?.parse::<u64>().ok()?, f.next()?, f.next()?))
+    }).max_by_key(|r| r.0).map(|r| (r.1, r.2, r.3))
+}
+
+/// Agent names and bg ids come from whisrs' file: refuse anything that could read as a flag.
+fn plain(s: &str) -> bool {
+    !s.starts_with('-') && !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Open `claude attach <bg_id>` in a tmux window `voice:<name>` of the current client's session (reusing it if open), then raise that terminal.
+pub fn jump_voice(name: &str, bg_id: &str) -> Result<(), String> {
+    if !plain(name) || !plain(bg_id) {
+        return Err("bad agent name or id".into());
+    }
+    let clients = tmux(&["list-clients", "-F", "#{client_activity} #{client_pid} #{client_tty} #{session_id}"])?;
+    let (pid, _, sid) = current_client(&clients).ok_or("no tmux client attached")?;
+    let (win, target) = (format!("voice:{name}"), format!("{sid}:"));
+    let open = tmux(&["list-windows", "-t", &target, "-F", "#{window_id} #{window_name}"])?;
+    match open.lines().find_map(|l| l.split_once(' ').filter(|w| w.1 == win)) {
+        Some((id, _)) => tmux(&["select-window", "-t", id])?,
+        None => tmux(&["new-window", "-t", &target, "-n", &win, "claude", "attach", bg_id])?,
+    };
     raise(&ancestors(pid, parent_of))
 }
 
@@ -125,6 +174,32 @@ mod tests {
         assert_eq!(pick_client(c, "$1"), Some((11, "/dev/pts/1")));
         assert_eq!(pick_client(c, "$9"), Some((10, "/dev/pts/0")));
         assert_eq!(pick_client("", "$0"), None);
+    }
+
+    #[test]
+    fn current_client_is_most_recent() {
+        assert_eq!(current_client("100 10 /dev/pts/0 $0\n300 11 /dev/pts/1 $1\n200 12 /dev/pts/2 $2\n"), Some((11, "/dev/pts/1", "$1")));
+        assert_eq!(current_client(""), None);
+        assert!(plain("claude") && plain("b208792c") && !plain("-x") && !plain("a b") && !plain(""));
+    }
+
+    #[test]
+    fn git_head_and_tail() {
+        let d = env::temp_dir().join(format!("huddle-git-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("repo/.git")).unwrap();
+        fs::create_dir_all(d.join("repo/sub")).unwrap();
+        fs::write(d.join("repo/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(git_head(d.join("repo/sub").to_str().unwrap()), Some(("main".into(), false)));
+        fs::create_dir_all(d.join("wt")).unwrap();
+        fs::create_dir_all(d.join("gd")).unwrap();
+        fs::write(d.join("gd/HEAD"), "ref: refs/heads/feat\n").unwrap();
+        fs::write(d.join("wt/.git"), format!("gitdir: {}\n", d.join("gd").display())).unwrap();
+        assert_eq!(git_head(d.join("wt").to_str().unwrap()), Some(("feat".into(), true)));
+        fs::write(d.join("t"), "0123456789").unwrap();
+        assert_eq!(read_tail(d.join("t").to_str().unwrap(), 4).as_deref(), Some("6789"));
+        assert_eq!(read_tail(d.join("t").to_str().unwrap(), 99).as_deref(), Some("0123456789"));
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

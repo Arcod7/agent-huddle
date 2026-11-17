@@ -1,11 +1,15 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import Chips from "./Chips.svelte";
+  import Icon from "./Icon.svelte";
   import Mascot from "./Mascot.svelte";
   import Ask from "./Ask.svelte";
   import Perm from "./Perm.svelte";
   import type { Session } from "./types";
   let { s, open, answer, flash, fail }: { s: Session; open: () => void; answer: (id: string, choice: string) => void; fail: (e: unknown) => void; flash?: string } = $props();
-  const title = $derived(s.task ? `${s.dir} · ${s.task}` : s.dir);
+  const title = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const need = $derived(s.chips[0]?.tone.startsWith("need") ? s.chips[0] : null);
+  const live = $derived(s.subs.filter((g) => !g.ended_at));
   const pct = $derived(s.total ? (s.done / s.total) * 100 : 0);
   let confirm = $state(false);
   let timer: ReturnType<typeof setTimeout>;
@@ -23,11 +27,18 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="card" class:attn={s.state === "waiting" || !!s.pending} onclick={open}>
-  <Mascot id={s.id} state={s.state} asking={!!s.pending?.questions} />
+<div class="card" class:attn={!!need} onclick={open}>
+  <Mascot id={s.id} state={s.state} need={need?.icon} />
   <div class="body">
     <div class="name">{title}</div>
-    <div class="sub" class:lime={s.state === "waiting" || !!s.pending || flash?.endsWith("✓")}>{flash ?? s.subtitle}</div>
+    <Chips chips={s.chips} {fail} />
+    {#if live.length}
+      <div class="minis">
+        {#each live.slice(0, 3) as g (g.id)}<span title="{g.kind}: {g.desc}"><Mascot id={s.id} state="working" size={18} /></span>{/each}
+        {#if live.length > 3}<span class="more">+{live.length - 3}</span>{/if}
+      </div>
+    {/if}
+    <div class="sub" class:lime={!!need || (!!flash && flash !== "Denied")}>{flash ?? s.subtitle}</div>
     <Perm {s} {answer} />
     <Ask {s} {answer} />
     {#if s.total}
@@ -36,8 +47,8 @@
     {/if}
   </div>
   <div class="btns">
-    <button title="Jump to terminal" onclick={(e) => (e.stopPropagation(), invoke("jump", { id: s.id }).catch(fail))}>↗</button>
-    <button title="Close session" class:danger={confirm} onclick={close}>{confirm ? "Close" : "✕"}</button>
+    <button title={s.voice ? "Attach in tmux" : "Jump to terminal"} onclick={(e) => (e.stopPropagation(), invoke("jump", { id: s.id }).catch(fail))}><Icon name="arrow-top-right-on-square" /></button>
+    <button title={s.voice ? "Stop agent" : "Close session"} class:danger={confirm} onclick={close}>{#if confirm}Close{:else}<Icon name="x-mark" />{/if}</button>
   </div>
 </div>
 
@@ -54,13 +65,16 @@
   .name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 150ms ease-out; }
   .sub.lime, .n { color: var(--lime); }
+  .minis { display: flex; gap: 3px; align-items: center; margin-top: 4px; }
+  .minis span { display: inline-flex; }
+  .more { font-size: 11px; color: var(--muted); }
   .prog { margin-top: 8px; font-size: 12px; color: var(--muted); }
   .n { font-weight: 600; }
   .bar { height: 3px; background: #3a3a3a; border-radius: 2px; margin-top: 5px; overflow: hidden; }
   .fill { height: 100%; background: var(--lime); transition: width 400ms ease-out; }
   .btns { display: flex; gap: 2px; }
   .btns button {
-    background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 5px; border-radius: 6px;
+    display: inline-flex; align-items: center; font: inherit; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 5px; border-radius: 6px;
     transition: color 150ms ease-out, background 150ms ease-out;
   }
   .btns button:hover { color: var(--text); background: #333; }

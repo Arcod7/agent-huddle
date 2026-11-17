@@ -1,6 +1,7 @@
 use huddle_core::act::{self, Target};
 use huddle_core::config::{self, Config};
-use huddle_core::{apply, clear_pending, end_session, holds, prune, Session, State};
+use huddle_core::voice::{agents_path, Voices};
+use huddle_core::{apply, clear_pending, end_session, holds, prune, set_git, set_usage, tail_usage, tick, Session, State};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -46,6 +47,66 @@ fn set_mute(app: &AppHandle, on: bool) {
     let _ = app.emit("muted", on);
 }
 
+fn filter_file() -> PathBuf {
+    state_file().with_file_name("needs_only")
+}
+
+/// "Needs me" header filter, persisted like mute: the existence of a file in the state dir.
+#[tauri::command]
+fn get_filter() -> bool {
+    filter_file().exists()
+}
+
+#[tauri::command]
+fn set_filter(on: bool) {
+    if on {
+        if let Some(d) = filter_file().parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        let _ = fs::write(filter_file(), "");
+    } else {
+        let _ = fs::remove_file(filter_file());
+    }
+}
+
+fn flag_file(name: &str) -> PathBuf {
+    state_file().with_file_name(name)
+}
+
+/// UI flags persisted like mute: the existence of a file in the state dir. Only known names.
+const FLAGS: [&str; 1] = ["voice_collapsed"];
+
+#[tauri::command]
+fn get_flag(name: String) -> bool {
+    FLAGS.contains(&name.as_str()) && flag_file(&name).exists()
+}
+
+#[tauri::command]
+fn set_flag(name: String, on: bool) {
+    if !FLAGS.contains(&name.as_str()) {
+        return;
+    }
+    if on {
+        if let Some(d) = flag_file(&name).parent() {
+            let _ = fs::create_dir_all(d);
+        }
+        let _ = fs::write(flag_file(&name), "");
+    } else {
+        let _ = fs::remove_file(flag_file(&name));
+    }
+}
+
+/// Open a chip's link (PR, elicitation URL) in the default browser. https only.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("only https links".into());
+    }
+    let mut c = Command::new("xdg-open").arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    thread::spawn(move || drop(c.wait()));
+    Ok(())
+}
+
 #[tauri::command]
 fn get_muted(m: tauri::State<Muted>) -> bool {
     m.0.load(Ordering::Relaxed)
@@ -71,16 +132,36 @@ fn play(app: &AppHandle, attention: bool) {
     let f = custom.clone().unwrap_or_else(|| format!("/usr/share/sounds/freedesktop/stereo/{}.oga", if attention { "message-new-instant" } else { "complete" }));
     for player in ["pw-play", "paplay", "canberra-gtk-play"] {
         let mut c = Command::new(player);
-        if player == "canberra-gtk-play" { c.arg("-f"); }
-        if c.arg(&f).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+        match player {
+            "pw-play" => { c.arg(format!("--volume={}", cfg.sound_volume)); }
+            "paplay" => { c.arg(format!("--volume={}", (cfg.sound_volume * 65536.0) as u32)); }
+            _ => { c.arg("-f"); }
+        }
+        if let Ok(mut child) = c.arg(&f).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            thread::spawn(move || drop(child.wait())); // reap: no <defunct> children
             return;
         }
     }
 }
 
-/// Needs attention (waiting or a pending dialog) or just finished.
-fn mark(s: &Session) -> (bool, bool) {
-    (matches!(s.state, State::Waiting | State::Error) || s.pending.is_some(), s.state == State::Done)
+/// One desktop notification; the child is reaped so no <defunct> is left behind.
+fn notify(title: &str, body: &str) {
+    if let Ok(mut c) = Command::new("notify-send").args(["-a", "Agent Huddle", title, body]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        thread::spawn(move || drop(c.wait()));
+    }
+}
+
+/// Show or hide the widget and tell the UI, which freezes its animations while hidden.
+fn set_shown(app: &AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = if on { w.show() } else { w.hide() };
+    }
+    let _ = app.emit("shown", on);
+}
+
+/// (identity of the top needs-you tag, just finished): a change of the first is a new request.
+fn mark(s: &Session) -> (Option<String>, bool) {
+    (s.need_key(), s.state == State::Done)
 }
 
 fn persist_and_emit(app: &AppHandle, sessions: &[Session]) {
@@ -119,6 +200,9 @@ fn answer(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waiting>, id:
 #[tauri::command]
 fn jump(s: tauri::State<Shared>, id: String) -> Result<(), String> {
     let x = s.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or("unknown session")?;
+    if let (Some(n), Some(b)) = (&x.voice, &x.bg_id) {
+        return act::jump_voice(n, b);
+    }
     match act::target(&x) {
         Target::Tmux(p) => act::jump_tmux(&p),
         Target::Vscode(cwd) => act::run(Command::new("code").args(["--reuse-window", &cwd])).map(drop),
@@ -129,7 +213,9 @@ fn jump(s: tauri::State<Shared>, id: String) -> Result<(), String> {
 #[tauri::command]
 fn close_session(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waiting>, id: String) -> Result<(), String> {
     let x = s.lock().unwrap().iter().find(|x| x.id == id).cloned().ok_or("unknown session")?;
-    if let Some(p) = &x.tmux_pane {
+    if let Some(n) = x.voice.as_deref().filter(|n| !n.starts_with('-')) {
+        act::run(Command::new("whisrs").args(["agent", n, "--stop"]))?;
+    } else if let Some(p) = &x.tmux_pane {
         act::tmux(&["kill-pane", "-t", p])?;
     } else {
         let pid = x.ppid.and_then(|p| act::claude_pid(p, act::parent_of, act::proc_comm)).ok_or("can't find claude process")?;
@@ -137,19 +223,20 @@ fn close_session(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waitin
     }
     drop_waiting(&w, &id);
     let mut s = s.lock().unwrap();
-    end_session(&mut s, &id, now());
+    end_session(&mut s, &id);
     persist_and_emit(&app, &s);
     Ok(())
 }
 
-fn serve(app: AppHandle, shared: Shared, waiting: Waiting, listener: UnixListener) {
+fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voices>>, listener: UnixListener) {
     for conn in listener.incoming().flatten() {
-        let (app, shared, waiting) = (app.clone(), shared.clone(), waiting.clone());
+        let (app, shared, waiting, voices) = (app.clone(), shared.clone(), waiting.clone(), voices.clone());
         thread::spawn(move || {
             let mut mine: Option<(String, String)> = None; // (session, request) of a blocking hook held open here
             let clone = conn.try_clone();
             for line in BufReader::new(conn).lines().map_while(Result::ok) {
-                let Ok(ev) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                let Ok(mut ev) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                voices.lock().unwrap().tag(&mut ev);
                 let (sid, name) = (ev["session_id"].as_str().unwrap_or(""), ev["event"].as_str().unwrap_or(""));
                 // Same rule as the reducer: subagent events and Notification do not answer the dialog.
                 if !holds(&ev) && name != "PermissionRequest" && name != "Notification" && ev.get("agent_id").is_none() {
@@ -166,13 +253,26 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, listener: UnixListene
                         }
                     }
                 }
+                // Disk reads happen before taking the lock. Subagent events (agent_id) carry the parent's session_id: skip them.
+                let main_turn = ev.get("agent_id").is_none();
+                let usage = (main_turn && name == "Stop").then(|| ev["transcript_path"].as_str().and_then(|p| act::read_tail(p, 65536)).and_then(|t| tail_usage(&t))).flatten();
+                let git = (main_turn && matches!(name, "Stop" | "SessionStart")).then(|| ev["cwd"].as_str().map(act::git_head)).flatten();
                 let mut s = shared.lock().unwrap();
-                let before = s.iter().find(|x| x.id == sid).map_or((false, false), mark);
+                let before = s.iter().find(|x| x.id == sid).map_or((None, false), mark);
                 apply(&mut s, &ev, now());
-                let after = s.iter().find(|x| x.id == sid).map_or((false, false), mark);
+                if let Some((m, n)) = usage {
+                    set_usage(&mut s, sid, &m, n);
+                }
+                if let Some(g) = git {
+                    set_git(&mut s, sid, g.clone().map(|g| g.0), g.is_some_and(|g| g.1));
+                }
+                let after = s.iter().find(|x| x.id == sid).map_or((None, false), mark);
+                let note = s.iter().find(|x| x.id == sid).filter(|_| after.0.is_some() && after.0 != before.0)
+                    .map(|x| (x.title(), x.pending.as_ref().map_or_else(|| x.subtitle.clone(), |p| format!("{}: {}", p.tool, p.detail))));
                 persist_and_emit(&app, &s);
                 drop(s);
-                if after.0 && !before.0 {
+                if let Some((t, body)) = note {
+                    notify(&t, &body);
                     play(&app, true);
                 } else if after.1 && !before.1 {
                     play(&app, false);
@@ -222,10 +322,10 @@ fn main() {
             // Closing the widget hides it; the tray brings it back.
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
-                let _ = w.hide();
+                set_shown(w.app_handle(), false);
             }
         })
-        .invoke_handler(tauri::generate_handler![get_sessions, answer, jump, close_session, get_muted, toggle_mute, get_theme])
+        .invoke_handler(tauri::generate_handler![get_sessions, answer, jump, close_session, get_muted, toggle_mute, get_theme, get_filter, set_filter, get_flag, set_flag, open_url])
         .setup(move |app| {
             let h = app.handle().clone();
             let toggle = MenuItem::with_id(app, "toggle", "Show / Hide", true, None::<&str>)?;
@@ -238,7 +338,7 @@ fn main() {
             let mut tray = TrayIconBuilder::new().menu(&Menu::with_items(app, &[&toggle, &mute, &quit])?).on_menu_event(|app, e| match e.id.as_ref() {
                 "toggle" => {
                     if let Some(w) = app.get_webview_window("main") {
-                        let _ = if w.is_visible().unwrap_or(false) { w.hide() } else { w.show() };
+                        set_shown(app, !w.is_visible().unwrap_or(false));
                     }
                 }
                 "mute" => {
@@ -253,13 +353,15 @@ fn main() {
             }
             tray.build(app)?;
             let (h2, s2) = (h.clone(), shared.clone());
-            thread::spawn(move || serve(h2, s2, waiting, listener));
+            let voices = Arc::new(Mutex::new(Voices::new(agents_path())));
+            thread::spawn(move || serve(h2, s2, waiting, voices, listener));
             thread::spawn(move || loop {
                 thread::sleep(Duration::from_secs(30));
                 let mut s = shared.lock().unwrap();
                 let n = s.len();
                 prune(&mut s, now());
-                if s.len() != n {
+                // Long-run / stalled chips depend on the clock, not on events: refresh them here instead of polling faster.
+                if tick(&mut s, now()) || s.len() != n {
                     persist_and_emit(&h, &s);
                 }
             });

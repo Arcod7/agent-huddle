@@ -26,7 +26,7 @@ fn msg(ev: &str, k: usize, extra: Value) -> Value {
 }
 
 fn sock() -> String {
-    format!("{}/huddle.sock", env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR"))
+    env::var("HUDDLE_SIM_SOCKET").unwrap_or_else(|_| format!("{}/huddle.sock", env::var("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR")))
 }
 
 fn send(ev: &str, k: usize, extra: Value) {
@@ -59,16 +59,50 @@ fn todos(k: usize, done: usize) -> Value {
 }
 
 fn main() {
+    let a: Vec<String> = env::args().skip(1).collect();
+    if a.iter().any(|x| x == "--help" || x == "-h") {
+        println!("usage: HUDDLE_SIM_SOCKET=/tmp/x/huddle.sock huddle-sim   (or --real for the live daemon's socket)\nFakes 4 sessions with supervision chips, a permission request (plain, risky, plan in turn) every 10 s and a question every 13 s.");
+        return;
+    }
+    if env::var_os("HUDDLE_SIM_SOCKET").is_none() && !a.iter().any(|x| x == "--real") {
+        eprintln!("huddle-sim: refusing to run: set HUDDLE_SIM_SOCKET to a dev huddled's socket, or pass --real to hit the live daemon");
+        std::process::exit(2);
+    }
     let mut done = [0usize; 4];
     for k in 0..4 {
         send("SessionStart", k, json!({}));
         send("UserPromptSubmit", k, json!({"prompt": if SESSIONS[k].1.is_empty() { "…" } else { SESSIONS[k].1 }}));
         send("PostToolUse", k, json!({"tool_name": "TodoWrite", "tool_input": {"todos": todos(k, 0)}}));
     }
+    // Supervision chips: bypass mode + edits, subagents + model, a failing tool, tests + push + PR.
+    send("SessionStart", 0, json!({"permission_mode": "bypassPermissions", "model": "claude-opus-4-7"}));
+    send("PostToolUse", 0, json!({"tool_name": "Edit", "tool_input": {"file_path": "/x/a.ts"}}));
+    send("PostToolUse", 0, json!({"tool_name": "Write", "tool_input": {"file_path": "/x/b.ts"}}));
+    for (i, (d, k)) in [("Find the render entry point", "Explore"), ("Write the intro script", "general-purpose")].iter().enumerate() {
+        let id = format!("a{}", i + 1);
+        send("PreToolUse", 1, json!({"tool_name": "Agent", "tool_input": {"description": d, "subagent_type": k, "run_in_background": i == 1}}));
+        send("SubagentStart", 1, json!({"agent_id": id, "agent_type": k}));
+        send("PreToolUse", 1, json!({"agent_id": id, "agent_type": k, "tool_name": if i == 0 { "Grep" } else { "Edit" }, "tool_input": {"pattern": "fn render", "file_path": "/x/intro.md"}}));
+        send("PostToolUse", 1, json!({"agent_id": id, "agent_type": k, "tool_name": "Grep", "tool_input": {}, "tool_response": {"stdout": "src/main.rs:42: fn render()\nsrc/lib.rs:7: fn render_all()"}}));
+    }
+    send("PermissionDenied", 2, json!({"tool_name": "Bash"}));
+    send("PostToolUse", 3, json!({"tool_name": "Bash", "tool_input": {"command": "cargo test"}, "tool_response": {"stdout": "ok"}}));
+    send("PostToolUse", 3, json!({"tool_name": "Bash", "tool_input": {"command": "git push origin feat"}, "tool_response": {"stdout": ""}}));
+    send("PostToolUse", 3, json!({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "tool_response": {"stdout": "https://github.com/sim/repo/pull/42\n"}}));
     eprintln!("huddle-sim running, ctrl-c to stop");
-    thread::spawn(|| loop {
-        sleep(Duration::from_secs(10));
-        ask(0, msg("PermissionRequest", 0, json!({"tool_name": "Bash", "tool_input": {"command": "npx hyperframes render . -o out.mp4"}, "request_id": "sim"})));
+    thread::spawn(|| {
+        // plain permission, then a risky command, then a plan to approve
+        let reqs = [
+            json!({"tool_name": "Bash", "tool_input": {"command": "npx hyperframes render . -o out.mp4"}}),
+            json!({"tool_name": "Bash", "tool_input": {"command": "rm -rf node_modules dist"}}),
+            json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": "# Add dark mode\n1. Add theme tokens\n2. Wire the toggle\n3. Update the tests"}}),
+        ];
+        for r in reqs.iter().cycle() {
+            sleep(Duration::from_secs(10));
+            let mut r = r.clone();
+            r["request_id"] = json!("sim");
+            ask(0, msg("PermissionRequest", 0, r));
+        }
     });
     thread::spawn(|| loop {
         sleep(Duration::from_secs(13));
@@ -94,6 +128,11 @@ fn main() {
             _ => json!({"filePath": val, "type": "update"}), // Edit: no text, tail unchanged
         };
         send("PostToolUse", k, json!({"tool_name": tool, "tool_input": {key: val}, "tool_response": resp}));
+        if k == 2 {
+            for _ in 0..3 {
+                send("PostToolUseFailure", k, json!({"tool_name": "Edit", "tool_input": {"file_path": "/x/main.ts"}, "error": "Exit code 1"}));
+            }
+        }
         if tick % 9 == 5 {
             send("Notification", k, json!({"notification_type": "permission_prompt"}));
         }
@@ -101,7 +140,11 @@ fn main() {
         if done[k] < n {
             done[k] += 1;
             send("PostToolUse", k, json!({"tool_name": "TodoWrite", "tool_input": {"todos": todos(k, done[k])}}));
-            if done[k] == n { send("Stop", k, json!({})); }
+            if done[k] == n {
+                // One session ends its turn with a plain-text question.
+                let last = if k == 3 { "Table is ready. Want me to add a column for context windows?" } else { "All done." };
+                send("Stop", k, json!({"last_assistant_message": last}));
+            }
         } else if tick % 16 == k {
             done[k] = 0; // start a fresh run
             send("UserPromptSubmit", k, json!({"prompt": "…"}));
