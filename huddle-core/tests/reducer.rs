@@ -496,7 +496,7 @@ fn finished_subagents_drop_after_ten_minutes_on_tick() {
     let mut v = vec![];
     apply(&mut v, &start("a1", "Explore"), 100);
     apply(&mut v, &sub_ev("SubagentStop", "a1", serde_json::json!({"agent_type": "Explore", "last_assistant_message": "\nDone it.\nmore"})), 110);
-    assert_eq!(v[0].subs[0].result, "Done it.");
+    assert_eq!(v[0].subs[0].result, "Done it.\nmore"); // whole message kept; the UI shows its first line
     assert!(!tick(&mut v, 110 + SUB_KEEP_SECS));
     apply(&mut v, &sub_ev("PostToolUse", "a1", serde_json::json!({"agent_type": "Explore", "tool_name": "Read", "tool_response": "late"})), 200); // late event: stays finished, no output
     assert_eq!((v[0].running(), v[0].subs[0].output.len()), (0, 0));
@@ -763,4 +763,15 @@ fn recent_roundtrips_through_json() {
     push_recent(&mut l, Session::new("abc", 5), 50);
     let back: Vec<Session> = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
     assert_eq!((back[0].id.as_str(), back[0].ended_at), ("abc", Some(50)));
+}
+
+#[test]
+fn subagent_report_comes_from_its_handback_tool() {
+    // 2.1.327: SubagentStop has no last_assistant_message; the report is the SubagentHandback tool's `message`.
+    let mut v = vec![];
+    apply(&mut v, &start("a1", "general-purpose"), 100);
+    let input = serde_json::json!({"agent_type": "general-purpose", "tool_name": "SubagentHandback", "tool_input": {"message": "ligne un\nligne deux"}});
+    apply(&mut v, &sub_ev("PreToolUse", "a1", input), 105);
+    apply(&mut v, &sub_ev("SubagentStop", "a1", serde_json::json!({"agent_type": "general-purpose"})), 110);
+    assert_eq!((v[0].subs[0].result.as_str(), v[0].subs[0].ended_at), ("ligne un\nligne deux", Some(110)));
 }
