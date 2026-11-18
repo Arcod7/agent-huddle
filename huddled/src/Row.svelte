@@ -3,6 +3,7 @@
   import Chips from "./Chips.svelte";
   import Footer from "./Footer.svelte";
   import Icon from "./Icon.svelte";
+  import Mic from "./Mic.svelte";
   import Mascot from "./Mascot.svelte";
   import type { Session } from "./types";
   let { s, open, fail, selected = false }: { s: Session; open: () => void; fail: (e: unknown) => void; selected?: boolean } = $props();
@@ -33,10 +34,11 @@
       <span class="name">{title}</span>
       <span class="word">{word}</span>
       {#if tag}<Chips chips={[tag]} {fail} />{/if}
+      <Mic {s} {fail} />
       <button class="go" title="Jump to terminal" onclick={(e) => (e.stopPropagation(), invoke("jump", { id: s.id }).catch(fail))}><Icon name="arrow-top-right-on-square" size={16} /></button>
       <button class="go" class:danger={confirm} title={s.voice ? "Stop agent" : "Close session"} onclick={close}>{#if confirm}Close{:else}<Icon name="x-mark" size={16} />{/if}</button>
     </div>
-    {#if live.length}<div class="subs">{#each live.slice(0, 4) as g (g.id)}<span title="{g.kind}: {g.desc}"><Mascot id={s.id} state="working" size={16} /></span>{/each}</div>{/if}
+    {#if live.length}<div class="subs">{#each live.slice(0, 4) as g (g.id)}<span title="{g.kind}: {g.desc}"><Mascot id={g.id} state="working" size={16} /></span>{/each}</div>{/if}
     <Footer {s} {fail} />
   </div>
 </div>

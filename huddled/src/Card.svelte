@@ -3,6 +3,7 @@
   import Chips from "./Chips.svelte";
   import Footer from "./Footer.svelte";
   import Icon from "./Icon.svelte";
+  import Mic from "./Mic.svelte";
   import Mascot from "./Mascot.svelte";
   import Ask from "./Ask.svelte";
   import Perm from "./Perm.svelte";
@@ -38,11 +39,11 @@
     <Chips chips={tags} {fail} />
     {#if live.length && wide}
       <div class="subrows">
-        {#each live as g (g.id)}<div title="{g.kind}: {g.desc}"><Mascot id={s.id} state="working" size={14} /> <b>{g.kind}</b> {g.desc}</div>{/each}
+        {#each live as g (g.id)}<div title="{g.kind}: {g.desc}"><Mascot id={g.id} state="working" size={14} /> <b>{g.kind}</b> {g.desc}</div>{/each}
       </div>
     {:else if live.length}
       <div class="minis">
-        {#each live.slice(0, 3) as g (g.id)}<span title="{g.kind}: {g.desc}"><Mascot id={s.id} state="working" size={18} /></span>{/each}
+        {#each live.slice(0, 3) as g (g.id)}<span title="{g.kind}: {g.desc}"><Mascot id={g.id} state="working" size={18} /></span>{/each}
         {#if live.length > 3}<span class="more">+{live.length - 3}</span>{/if}
       </div>
     {/if}
@@ -56,6 +57,7 @@
     <Footer {s} {fail} />
   </div>
   <div class="btns">
+    <Mic {s} {fail} />
     <button title={s.voice ? "Attach in tmux" : "Jump to terminal"} onclick={(e) => (e.stopPropagation(), invoke("jump", { id: s.id }).catch(fail))}><Icon name="arrow-top-right-on-square" /></button>
     <button title={s.voice ? "Stop agent" : "Close session"} class:danger={confirm} onclick={close}>{#if confirm}Close{:else}<Icon name="x-mark" />{/if}</button>
   </div>
