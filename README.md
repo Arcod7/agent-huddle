@@ -1,6 +1,6 @@
 # Agent Huddle
 
-https://github.com/user-attachments/assets/6aa2891e-983d-4ec2-bcfa-2e469cf0eefd
+https://github.com/user-attachments/assets/8fa3ec3a-412c-46ae-b2d8-1d37d5f01b55
 
 One always-on-top widget for every Claude Code session you run: see what each one is doing, answer its permission prompts and questions without leaving your game or editor, and jump to the terminal when you need to.
 
