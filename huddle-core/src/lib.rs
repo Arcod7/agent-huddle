@@ -157,6 +157,9 @@ pub struct Session {
     /// Last sentence of the final reply when it asks the user something in plain text (Stop). Cleared by the next prompt.
     #[serde(default)]
     pub question: Option<String>,
+    /// Items of the last `<huddle-todo>` block of the final reply: what Claude needs the user to check or do (Stop). Cleared by the next prompt.
+    #[serde(default)]
+    pub todo: Vec<String>,
     /// Never loaded from disk: the hook connection it belongs to dies with the daemon.
     #[serde(default, skip_deserializing)]
     pub pending: Option<Pending>,
@@ -319,6 +322,43 @@ fn question(msg: &str) -> Option<String> {
     Some(short(&format!("{}?", body[start..].trim_matches(md)), 200))
 }
 
+const TODO_ITEMS: usize = 8;
+const TODO_LEN: usize = 120;
+
+/// Items of the LAST `<huddle-todo>` block of a reply (text may follow it; blocks inside ``` fences and unclosed blocks are ignored).
+/// Items are `- ` or `- [ ] ` lines, trimmed and capped. Empty when there is no block or the last one has no items.
+fn todo(msg: &str) -> Vec<String> {
+    // Tags may sit anywhere (same line as items or prose); fenced code and `inline` mentions are examples, not requests.
+    let (mut fenced, mut text) = (false, String::new());
+    for l in msg.lines() {
+        let t = l.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced {
+            text.push_str(l);
+            text.push('\n');
+        }
+    }
+    let (open, close) = ("<huddle-todo>", "</huddle-todo>");
+    for (end, _) in text.rmatch_indices(close) {
+        let Some(start) = text[..end].rfind(open) else { break };
+        if text[..start].ends_with('`') {
+            continue;
+        }
+        return text[start + open.len()..end]
+            .lines()
+            .map(|l| {
+                let i = l.trim().strip_prefix("- ").unwrap_or(l.trim()).trim_start();
+                ["[ ]", "[x]", "[X]"].iter().find_map(|b| i.strip_prefix(b)).unwrap_or(i).trim()
+            })
+            .filter(|i| !i.is_empty())
+            .take(TODO_ITEMS)
+            .map(|i| short(i, TODO_LEN))
+            .collect();
+    }
+    vec![]
+}
+
 // shortcut: substring match on the lowercased command, no shell parsing; misses obfuscated forms, may flag `echo "rm -rf"`.
 const RISKY: [&str; 13] = ["rm -r", "rm -fr", "git push --force", "git push -f", "git reset --hard", "git clean -f", "drop table", "drop database", "kubectl delete", "mkfs", "dd if=", "chmod -r 777", "> /dev/sd"];
 const TESTS: [&str; 9] = ["cargo test", "pytest", "npm test", "npm run test", "pnpm test", "yarn test", "go test", "make test", "vitest"];
@@ -445,7 +485,7 @@ impl Session {
 
     /// Identity of the current top need, so the daemon fires one sound and one notification per new request.
     pub fn need_key(&self) -> Option<String> {
-        let d = self.pending.as_ref().map(|p| &p.detail).or(self.question.as_ref()).or(self.alert.as_ref().map(|a| &a.detail));
+        let d = self.pending.as_ref().map(|p| &p.detail).or(self.todo.first()).or(self.question.as_ref()).or(self.alert.as_ref().map(|a| &a.detail));
         self.need().map(|c| format!("{}|{}", c.icon, d.map_or("", |d| d)))
     }
 
@@ -469,7 +509,7 @@ impl Session {
         Session {
             id: id.into(), cwd: String::new(), dir: String::new(), task: None, renamed: false,
             todos: vec![], last_tool: None, subtitle: String::new(), output: vec![], progress_label: String::new(),
-            done: 0, total: 0, state: State::Idle, question: None, pending: None, alert: None, chips: vec![], mode: String::new(),
+            done: 0, total: 0, state: State::Idle, question: None, todo: vec![], pending: None, alert: None, chips: vec![], mode: String::new(),
             denied: 0, fails: 0, fail_tool: String::new(), fail_run: 0, tests: None, pushed: false, files: vec![], subs: vec![], queue: vec![], stopped: false, running: None,
             compacting: false, ctx_pct: None, model: None, ctx_exact_at: None, ctx_window: None, branch: None, worktree: false, pr_url: None, exchanges: vec![], issue: None, pr: None, reply: None, voice: None, bg_id: None, transcript: None, tmux_pane: None, term_program: None, ppid: None,
             updated_at: now, ended_at: None,
@@ -490,6 +530,7 @@ impl Session {
             _ if kind == "plan" => "plan ready".into(),
             _ if kind == "risky" => "risky command".into(),
             _ if self.pending.is_some() => "needs permission".into(),
+            s if s != State::Working && !self.todo.is_empty() => self.todo[0].clone(),
             s if s != State::Working && self.question.is_some() => self.question.clone().unwrap_or_default(),
             s if s != State::Working && self.alert.is_some() => self.alert.as_ref().map(|a| a.detail.clone()).unwrap_or_default(),
             State::Working if self.stopped => format!("{} subagent{} working", self.running(), if self.running() == 1 { "" } else { "s" }),
@@ -518,7 +559,9 @@ impl Session {
                 _ => chip("lock-closed", format!("Permission · {}", tool_kind(&p.tool)), "need"),
             });
         }
-        if self.question.is_some() {
+        if !self.todo.is_empty() {
+            c.push(chip("check", format!("For you · {}", self.todo.len()), "need"));
+        } else if self.question.is_some() {
             c.push(chip("chat-bubble-left-ellipsis", "Reply", "need"));
         }
         if let Some(a) = &self.alert {
@@ -589,7 +632,7 @@ impl Session {
         if !self.files.is_empty() {
             c.push(chip("pencil-square", format!("{} file{}", self.files.len(), if self.files.len() == 1 { "" } else { "s" }), ""));
         }
-        if let (State::Done, None, Some(r), None) = (self.state, &self.question, &self.reply, &self.voice) {
+        if let (State::Done, None, Some(r), None, true) = (self.state, &self.question, &self.reply, &self.voice, self.todo.is_empty()) {
             c.push(status("check-circle", short(r, 40), "ok"));
         }
         c
@@ -777,6 +820,7 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
                 x.exchanges.drain(..x.exchanges.len().saturating_sub(EXCHANGES));
                 x.stopped = false;
                 x.question = None;
+                x.todo.clear();
                 x.reply = None;
                 (x.denied, x.fails, x.fail_run, x.tests, x.pushed) = (0, 0, 0, None, false);
                 x.files.clear();
@@ -839,6 +883,7 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
             x.state = State::Done;
             let msg = s(ev, "last_assistant_message");
             x.question = msg.and_then(question);
+            x.todo = msg.map(todo).unwrap_or_default();
             x.reply = msg.map(|m| short(m, 120)).filter(|m| !m.is_empty());
             if let (Some(m), Some(e)) = (msg, x.exchanges.last_mut().filter(|e| e.reply.is_none())) {
                 e.reply = Some(cap(m));
