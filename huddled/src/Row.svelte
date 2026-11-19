@@ -7,11 +7,16 @@
   import Mascot from "./Mascot.svelte";
   import StatePill from "./StatePill.svelte";
   import { hop, pop } from "./pop";
+  import ReplySlot from "./ReplySlot.svelte";
+  import { hoverCard, ui } from "./ui.svelte";
+  import { nick } from "./names";
   import type { Session } from "./types";
-  let { s, open, fail, selected = false, bye = false }: { s: Session; open: () => void; fail: (e: unknown) => void; selected?: boolean; bye?: boolean } = $props();
-  const title = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  let { s, open, fail, flash, selected = false, bye = false }: { s: Session; open: () => void; fail: (e: unknown) => void; flash?: string; selected?: boolean; bye?: boolean } = $props();
+  const where = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const title = $derived(`${nick(s.id)} · ${where}`);
   const tag = $derived(s.chips.find((c) => c.family === "status"));
   const live = $derived(s.subs.filter((g) => !g.ended_at));
+  let hover = $state(false);
   let confirm = $state(false);
   let timer: ReturnType<typeof setTimeout>;
   function close(e: MouseEvent) {
@@ -28,11 +33,11 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="row" class:selected class:bye data-state={s.state} onclick={open}>
-  <Mascot id={s.id} state={s.state} size={44} {s} {bye} {title} />
+<div class="row" class:selected class:bye data-state={s.state} onclick={open} onpointerenter={(e) => ((hover = true), hoverCard(s.id, e.currentTarget))} onpointerleave={() => ((hover = false), ui.hover === s.id && (ui.hover = null))}>
+  <Mascot id={s.id} state={s.state} size={44} {s} {flash} {bye} {title} />
   <div class="body">
     <div class="line">
-      <span class="name">{title}</span>
+      <span class="name"><b class="nick">{nick(s.id)}</b> <span class="where">{where}</span></span>
       <StatePill {s} />
       {#if tag}<Chips chips={[tag]} {fail} />{/if}
       <Mic {s} {fail} />
@@ -41,14 +46,16 @@
     </div>
     {#if live.length}<div class="subs">{#each live.slice(0, 4) as g (g.id)}<span title="{g.kind}: {g.desc}" in:pop out:hop><Mascot id={g.id} state="working" size={16} /></span>{/each}</div>{/if}
     <Footer {s} {fail} />
+    <ReplySlot {s} {fail} {hover} />
   </div>
 </div>
 
 <style>
   .row { display: flex; gap: 10px; align-items: flex-start; background: var(--card); border-radius: 10px; padding: 8px 10px; border-left: 3px solid var(--st, transparent); cursor: pointer; animation: slide 250ms ease-out; }
   .row.bye { animation: bye 400ms ease-in forwards; pointer-events: none; }
+  .row:hover { background: #292929; }
   .row.selected { background: #2e2e2e; }
-  .body { flex: 1; min-width: 0; }
+  .body { flex: 1; min-width: 0; position: relative; } /* the floating Reply field anchors to it */
   .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .line :global(.chips) { margin: 0; flex: 0 1 auto; min-width: 0; overflow: hidden; }
   .name { font-weight: 700; min-width: 6ch; flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

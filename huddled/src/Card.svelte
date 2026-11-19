@@ -8,17 +8,20 @@
   import Mascot from "./Mascot.svelte";
   import Ask from "./Ask.svelte";
   import Perm from "./Perm.svelte";
-  import Reply from "./Reply.svelte";
+  import ReplySlot from "./ReplySlot.svelte";
   import StatePill from "./StatePill.svelte";
   import { hop, pop } from "./pop";
+  import { nick } from "./names";
   import type { Session } from "./types";
-  import { ui } from "./ui.svelte";
+  import { hoverCard, ui } from "./ui.svelte";
   let { s, open, answer, flash, fail, selected = false, bye = false }: { s: Session; open: () => void; answer: (id: string, choice: string) => void; fail: (e: unknown) => void; flash?: string; selected?: boolean; bye?: boolean } = $props();
   const wide = $derived(ui.size !== "custom");
-  const title = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const where = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const title = $derived(`${nick(s.id)} · ${where}`);
   const need = $derived(s.chips[0]?.family === "need" ? s.chips[0] : null);
   const tags = $derived(s.chips.filter((c) => c.family !== "info").slice(0, 3));
   const live = $derived(s.subs.filter((g) => !g.ended_at));
+  let hover = $state(false);
   const pct = $derived(s.total ? (s.done / s.total) * 100 : 0);
   let confirm = $state(false);
   let timer: ReturnType<typeof setTimeout>;
@@ -36,10 +39,10 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="card" class:attn={!!need} class:selected class:bye data-sid={s.id} data-state={s.state} data-need={need?.icon} onclick={open}>
+<div class="card" class:attn={!!need} class:selected class:bye data-sid={s.id} data-state={s.state} data-need={need?.icon} onclick={open} onpointerenter={(e) => ((hover = true), hoverCard(s.id, e.currentTarget))} onpointerleave={() => ((hover = false), ui.hover === s.id && (ui.hover = null))}>
   <Mascot id={s.id} state={s.state} need={need?.icon} size={64} {s} {flash} {bye} {title} />
   <div class="body">
-    <div class="head"><span class="name">{title}</span>{#if s.state !== "waiting"}<StatePill {s} />{/if}</div>
+    <div class="head"><span class="name"><b class="nick">{nick(s.id)}</b> <span class="where">{where}</span></span>{#if s.state !== "waiting"}<StatePill {s} />{/if}</div>
     <Chips chips={tags} {fail} />
     {#if live.length && wide}
       <div class="subrows">
@@ -54,7 +57,7 @@
     <div class="sub" class:lime={!!need || (!!flash && flash !== "Denied")}>{flash ?? plain(s.subtitle)}</div>
     <Perm {s} {answer} />
     <Ask {s} {answer} />
-    {#if s.question && !s.pending && (s.voice || s.tmux_pane)}<Reply {s} {fail} />{/if}
+    <ReplySlot {s} {fail} {hover} />
     {#if s.total}
       <div class="prog"><span class="n">{s.done}/{s.total}</span> {s.progress_label}</div>
       <div class="bar"><div class="fill" style:width="{pct}%"></div></div>
@@ -77,7 +80,7 @@
     animation: slide 250ms ease-out;
   }
   .card.attn { border-color: var(--need, var(--lime)); }
-  .body { flex: 1; min-width: 0; }
+  .body { flex: 1; min-width: 0; position: relative; } /* the floating Reply field anchors to it */
   .card.bye { animation: bye 400ms ease-in forwards; pointer-events: none; }
   .head { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .name { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

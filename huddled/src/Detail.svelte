@@ -13,10 +13,13 @@
   import Ask from "./Ask.svelte";
   import Perm from "./Perm.svelte";
   import Reply from "./Reply.svelte";
+  import { nick } from "./names";
   import type { Session, State } from "./types";
+  import { ui } from "./ui.svelte";
   let { s, answer, flash, fail }: { s: Session; answer: (id: string, choice: string) => void; flash?: string; fail?: (e: unknown) => void } = $props();
   const need = $derived(s.chips[0]?.family === "need" ? s.chips[0] : null);
-  const title = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const where = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
+  const title = $derived(`${nick(s.id)} · ${where}`);
   const v = $derived(detailView(s));
   // The last exchange's reply is in the main area only on the reply bubble.
   const history = $derived((v.bubble === "reply" ? s.exchanges.slice(0, -1) : s.exchanges).toReversed());
@@ -61,7 +64,7 @@
 
 <div class="detail" data-need={need?.icon} in:fly={{ x: 24, duration: quiet() ? 0 : 150, easing: cubicOut }}>
   <div class="top">
-    <div class="name">{title}</div>
+    <div class="name"><b class="nick">{nick(s.id)}</b> <span class="where">{where}</span></div>
     <!-- Capture phase: the mascot stops its own click (petting), and clicking it also brings its own words back. -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <span class="hero" onclickcapture={() => (picked = null)}>
@@ -99,7 +102,7 @@
         <Ask {s} {answer} />
       {/if}
     </div>
-    {#if v.reply}<Reply {s} fail={(e) => fail?.(e)} />{/if}
+    {#if v.reply}<Reply {s} fail={(e) => fail?.(e)} focus={ui.reply === s.id} />{/if}
     {#if v.voice}
       <form class="say" onsubmit={(e) => (e.preventDefault(), typed.trim() && send())}>
         <Mic {s} fail={(e) => fail?.(e)} />

@@ -4,6 +4,8 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
   import Card from "./Card.svelte";
+  import Mascot from "./Mascot.svelte";
+  import { nick } from "./names";
   import Menu from "./Menu.svelte";
   import Row from "./Row.svelte";
   import UsageBar from "./UsageBar.svelte";
@@ -42,6 +44,14 @@
   let sel = $state<string | null>(null);
   const cur = $derived(sessions.find((x) => x.id === sel));
   let flash = $state<Record<string, string>>({});
+  // A sent reply: the mascot thanks you (any flash but "Denied" is a pet) and the card says what happened.
+  $effect(() => {
+    const m = ui.sent;
+    if (!m) return;
+    flash[m.id] = m.queued ? "Queued" : "Sent";
+    setTimeout(() => delete flash[m.id], 2000);
+    ui.sent = null;
+  });
   function answer(id: string, choice: string) {
     if (choice !== "terminal") {
       flash[id] = choice === "allow" ? "Allowed" : choice === "always" ? "Always allowed" : choice === "deny" ? "Denied" : choice === "keep" ? "Still planning" : "Answered";
@@ -89,7 +99,7 @@
     return false;
   }
   function key(e: KeyboardEvent) {
-    if (e.key === "Escape") return void ((sel = null), (picking = false), (digestIds = null), (recent = false), (settings = false));
+    if (e.key === "Escape") return void ((ui.reply = null), (sel = null), (picking = false), (digestIds = null), (recent = false), (settings = false));
     if (e.ctrlKey && (e.key === "=" || e.key === "+" || e.key === "-")) return void (e.preventDefault(), invoke("size_step", { d: e.key === "-" ? -1 : 1 }));
     const el = e.target as HTMLElement;
     if (e.ctrlKey || e.altKey || e.metaKey || el.closest("input, textarea, select, [contenteditable]") || picking || digestIds || recent || settings) return;
@@ -100,7 +110,7 @@
       if (sel) sel = id; // a detail stays open and follows
       hi = id;
     };
-    const s = cur ?? order.find((x) => x.id === hi);
+    const s = cur ?? order.find((x) => x.id === (ui.hover ?? hi));
     const k = e.key;
     if (k === "ArrowDown" || k === "j") move(1);
     else if (k === "ArrowUp" || k === "k") move(-1);
@@ -108,6 +118,7 @@
     else if (/^[1-9]$/.test(k) && ids[+k - 1]) sel = hi = ids[+k - 1];
     else if (!s) return;
     else if (k === "t") invoke("jump", { id: s.id }).catch(fail);
+    else if (k === "r" && !s.pending && s.tmux_pane) ui.reply = s.id; // its Reply field (card or open detail) opens, focused
     else if (k === "m" && canMic(ui.dictate, s)) invoke(s.voice ? "talk" : "dictate", { id: s.id, fresh: false }).catch(fail);
     else if (k === "x") { if (twice("x", s.id, "Press x again to close")) invoke("close_session", { id: s.id }).catch(fail); }
     else if ((k === "a" || k === "d") && s.pending && !s.pending.questions) {
@@ -162,6 +173,8 @@
     <span class="title" data-tauri-drag-region>Agent Huddle</span>
     {#if needN}<span class="need-count" data-tauri-drag-region>{needN} need{needN === 1 ? "s" : ""} you</span>{/if}
     <span class="spacer" data-tauri-drag-region></span>
+    <!-- the family: one static mini per session (under 24 px: never animated, no CPU) -->
+    {#if order.length}<span class="family" data-tauri-drag-region>{#each order as x (x.id)}<Mascot id={x.id} state={x.state} size={x.state === "working" ? 21 : 18} title={`${nick(x.id)} · ${x.task ? `${x.dir} · ${x.task}` : x.dir}`} />{/each}</span>{/if}
     <Menu
       {muted}
       {needsOnly}
@@ -194,7 +207,7 @@
       {/each}
       {#if needZone.length && restZone.length}<div class="zone-label">Others</div>{/if}
       {#each restZone as s (s.id)}
-        <Row {s} {fail} bye={!alive.has(s.id)} open={() => (sel = s.id)} selected={sel === s.id || (!sel && hi === s.id)} />
+        <Row {s} {fail} flash={flash[s.id]} bye={!alive.has(s.id)} open={() => (sel = s.id)} selected={sel === s.id || (!sel && hi === s.id)} />
       {/each}
       {#if !needZone.length && !restZone.length && !shownVoices.length}<div class="empty">{needsOnly && sessions.length ? "Nothing needs you" : "No Claude Code sessions"}</div>{/if}
       {#if voices.length}
