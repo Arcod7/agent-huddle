@@ -2,7 +2,7 @@
 
 # Agent Huddle
 
-https://github.com/user-attachments/assets/8fa3ec3a-412c-46ae-b2d8-1d37d5f01b55
+https://github.com/user-attachments/assets/c86ffac9-a8a3-4552-bd4f-5c6745b753de
 
 **A small always-on-top widget that watches every Claude Code session you run.** Each agent gets a card with a little companion. When one needs you (a permission, a question, a plan to approve), you answer it from the widget, without leaving your editor or your game.
 
