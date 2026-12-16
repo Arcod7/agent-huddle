@@ -17,7 +17,7 @@ Table `[remote]` in `config.toml`:
 | `force_bind` | `false` | Accept `0.0.0.0` / `[::]`. Only if a firewall limits who can connect. |
 | `secret` | generated | Shared secret every request must carry. Written to `config.toml` (mode 0600) the first time `enabled` is true and the key is empty; the log says so but never prints it. An empty secret rejects everything. |
 | `secret_header` | `"x-huddle-secret"` | Header carrying the secret. |
-| `root` | none | The only folder tree where the web may start sessions or browse folders. Without it, New session from the web is refused. |
+| `root` | none | The only folder tree where the web may start sessions, browse folders or clean up merged worktrees. Without it, New session from the web is refused. |
 | `allowed_users` | `[]` | If set, the user header must match one (case-insensitive). |
 | `user_header` | `"x-auth-request-email"` | Header your proxy fills with the signed-in user. |
 | `terminal` | `false` | Serve a terminal on the PC to the web page. A full shell: see below. |
@@ -37,7 +37,7 @@ Restart huddled after changing it.
 1. **Bind address.** Listen on loopback or a private interface, never on every network.
 2. **Secret header.** Browsers cannot add headers to a WebSocket, so your proxy injects it. Without it: 401.
 3. **User allowlist** (optional). A second check on who your sign-in says you are, so another user of the same identity provider cannot get in.
-4. **Root.** `new_session` and `complete_path` only accept folders inside `root`, after resolving `..` and symlinks, also for `resume`. There is no flag to skip permission prompts.
+4. **Root.** `new_session` and `complete_path` only accept folders inside `root`, after resolving `..` and symlinks, also for `resume`. `clean_merged`, which deletes, needs the repo and every worktree folder inside it too. There is no flag to skip permission prompts.
 
 Only the commands the widget needs are served (`POST /api/<command>`); desktop-only ones (jump, open terminal, sounds, settings, voice) answer 404. Events arrive on the WebSocket `GET /api/events`. Pasted images are capped at 10 MiB; in the web page the paperclip next to Send picks photos or files. An image in another format (HEIC) or over the cap is re-encoded to JPEG first; any other file (`POST /api/save_upload`, up to 100 MiB) is saved under its own name in `~/.cache/agent-huddle/upload/<time>/`, and its path goes into the reply.
 
@@ -49,18 +49,29 @@ When the CI of an agent's PR fails, **Send to agent** (`POST /api/send_ci`) type
 
 **Changes** in the detail view (`POST /api/changes`) shows a session's diff, only when its repo is under `root`.
 
-`GET /api/file?id=<session>&path=<path>` downloads any regular file under `root` (a relative path starts in that session's folder), up to 200 MiB. In the web page, a file path in a message's inline code is underlined: tap it to download. The file is always sent as an attachment with `Content-Security-Policy: sandbox`, never shown inline, so an HTML or SVG file an agent wrote cannot run on this origin.
+`GET /api/file?id=<session>&path=<path>` downloads any regular file under `root` (a relative path starts in that session's folder), up to 200 MiB. In the web page, a file path in a message's inline code is underlined: tap it to read it in full (Markdown formatted, other text as is, up to 1 MiB), with a Download button. A plan waiting for approval has **Read full plan**, which opens the same reader. The file is always sent as an attachment with `Content-Security-Policy: sandbox`, and the reader shows it as escaped text, so an HTML or SVG file an agent wrote cannot run on this origin.
+
+**Clean up** in Loose ends (`POST /api/clean_merged`) deletes merged branches and their worktrees on the PC, only when the repo and every worktree folder are under `root`. The same checks as on the desktop run again before each deletion ([what is kept](HOW-IT-WORKS.md)).
+
 
 Browser requests whose `Origin` does not match `X-Forwarded-Host` (or `Host`) get 403, a guard against cross-site requests. The proxy must keep `Host` or set `X-Forwarded-Host`; Caddy does both by default. Otherwise the app's own calls fail with 403.
 
 ## On a computer
 
-From 900 px wide the page shows a sidebar, the list and the open agent side by side. To give the agent more room:
+From 900 px wide the page works like an inbox: a sidebar, the list, and the open agent.
+
+- **List:** one group per project, and agents keep their place: a request shows as a coloured tag on its row. A lime dot marks a reply you have not opened yet (kept in this browser).
+- **Requests** are answered in the open agent. After your answer the next request opens, unless you have a reply half written.
+- **Story:** one chapter per message, with what the agent looked at, changed, ran, checked, decided and delivered. The line above it shows the stages that happened (issue, plan, code, tests, PR, CI, merge); click one to see its step. It comes from hook events by fixed rules: nothing is summarized or guessed. Tests marked `?` ran before the last change, did not finish, or had their result hidden by a pipe. The PC keeps the last 20 messages per session in `~/.local/state/agent-huddle/story/`, without tool output, and deletes files untouched for 30 days when huddled starts.
+- **Reply:** Enter sends, Shift+Enter starts a new line, Esc leaves the field and keeps the text.
+
+Press `?` for all keys. To give the agent more room:
 
 | Key | Button | What it does |
 |---|---|---|
 | `b` | **Compact**, at the bottom of the sidebar | The sidebar shrinks to icons and counts. |
 | `l` | Double chevron, top right of the list | While an agent is open, the list shrinks to its mascots. |
+| `t` | **Terminal** in the sidebar | Shows or hides the terminal. While you type in a shell, every key goes to it: press `Esc` twice quickly to leave it, then `t` hides it. |
 | `z` | Arrows in the header | Focus: only the open agent. `Esc` leaves focus, a second `Esc` closes the agent. |
 
 The browser remembers the first two; focus always starts off.

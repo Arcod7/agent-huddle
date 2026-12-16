@@ -5,6 +5,7 @@ use huddle_core::keys;
 use huddle_core::config::{self, clamp_size, Config, Size};
 use huddle_core::launch;
 use huddle_core::pr;
+use huddle_core::story::{self, Stories};
 use huddle_core::summarize::{self, Cache};
 use huddle_core::voice::{self, agents_path, Voices};
 use huddle_core::{push_recent, write_atomic, add_placeholder, apply, apply_statusline, Usage, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_refs, set_usage, tail_effort, tail_usage, tail_version, newer_than_checked, tick, Session, State};
@@ -618,26 +619,31 @@ fn enqueue(app: &AppHandle, id: &str, text: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Take one message out of the queue; `send` types it now, whatever the queue was waiting for. `text` must match: the
+/// Take one message out of the queue; `send` types it now, mid-turn too, but never over a request. `text` must match: the
 /// queue may have moved since the click. Removed before it is typed, so the turn's end cannot send it a second time.
 #[tauri::command]
 async fn unqueue(app: AppHandle, id: String, index: usize, text: String, send: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let shared = app.state::<Shared>();
-        let pane = {
+        let (pane, busy) = {
             let mut s = shared.lock().unwrap();
             let Some(x) = s.iter_mut().find(|x| x.id == id && x.queued.get(index) == Some(&text)) else { return Ok(()) };
-            if send && !x.takes_broadcast() {
-                return Err("session is busy or waiting on a dialog: answer it or wait".into());
+            if send && x.tmux_pane.is_none() {
+                return Err("not a tmux session".into());
             }
+            if send && x.pending.is_some() {
+                return Err("a request is open: answer it first".into());
+            }
+            let busy = !x.can_reply();
             x.queued.remove(index);
             x.queue_sent = send.then(now).or(x.queue_sent);
             let pane = x.tmux_pane.clone().filter(|_| send);
             persist_and_emit(&app, &s);
-            pane
+            (pane, busy)
         };
         let Some(pane) = pane else { return Ok(()) };
-        act::send_text(&pane, &text).inspect_err(|_| requeue(&app, &id, text.clone()))
+        let type_it = if busy { act::send_text_busy } else { act::send_text };
+        type_it(&pane, &text).inspect_err(|_| requeue(&app, &id, text.clone()))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -660,14 +666,14 @@ fn flush_queues(app: &AppHandle) {
         let shared = app.state::<Shared>();
         let due: Vec<_> = {
             let mut s = shared.lock().unwrap();
-            let due: Vec<_> = s.iter_mut().filter_map(|x| Some((x.id.clone(), x.tmux_pane.clone()?, x.next_queued(now())?))).collect();
+            let due: Vec<_> = s.iter_mut().filter_map(|x| Some((x.id.clone(), x.tmux_pane.clone()?, x.next_queued(now())?, !x.can_reply()))).collect();
             if !due.is_empty() {
                 persist_and_emit(&app, &s);
             }
             due
         };
-        for (id, pane, text) in due {
-            if let Err(e) = act::send_text(&pane, &text) {
+        for (id, pane, text, busy) in due {
+            if let Err(e) = if busy { act::send_text_busy(&pane, &text) } else { act::send_text(&pane, &text) } {
                 requeue(&app, &id, text); // the 30 s tick tries again
                 let _ = app.emit("toast", format!("Queued message not sent: {e}"));
             }
@@ -698,7 +704,16 @@ fn fold_prs(app: &AppHandle, views: &[pr::View]) {
     let shared = app.state::<Shared>();
     let notes = {
         let mut s = shared.lock().unwrap();
+        let was = story::views(&s);
         let notes = pr::update(&mut s, &recent, views, now());
+        let state = app.state::<StoryState>();
+        let mut st = state.0.lock().unwrap();
+        for (id, v) in story::views(&s) {
+            if let Some((text, good)) = story::pr_news(was.get(&id), &v) {
+                st.note(&id, &text, good, now());
+            }
+        }
+        drop(st);
         persist_and_emit(app, &s);
         notes
     };
@@ -775,24 +790,54 @@ async fn changes(app: AppHandle, id: String) -> Result<git::Changes, String> {
     tauri::async_runtime::spawn_blocking(move || git::changes(&find(&app, &id)?.cwd)).await.map_err(|e| e.to_string())?
 }
 
-/// Loose ends per repo and when they were read.
-struct LooseCache(Mutex<HashMap<String, (u64, Vec<git::Loose>)>>);
+/// Loose ends and merged branches per repo, and when they were read.
+struct LooseCache(Mutex<HashMap<String, (u64, Vec<git::Loose>, Vec<git::Merged>)>>);
+
+#[derive(serde::Serialize)]
+struct LooseReply {
+    #[serde(flatten)]
+    view: git::LooseView,
+    merged: Vec<git::Merged>,
+}
+
+/// `repo` must be the repo of a listed session.
+fn known_repo(app: &AppHandle, repo: &str) -> Result<(), String> {
+    app.state::<Shared>().lock().unwrap().iter().any(|x| x.repo.as_deref() == Some(repo)).then_some(()).ok_or_else(|| "unknown project".into())
+}
+
+/// Where agents work now: their folders, and the files they edited this turn (an agent can edit outside its folder).
+fn in_use(app: &AppHandle) -> Vec<String> {
+    app.state::<Shared>().lock().unwrap().iter().flat_map(|x| std::iter::once(&x.cwd).chain(&x.files).cloned().collect::<Vec<_>>()).collect()
+}
 
 /// Work left behind in `repo`, which must be the repo of a listed session. At most 30 s old, or read now with `fresh`.
 #[tauri::command]
-async fn loose_ends(app: AppHandle, repo: String, fresh: bool) -> Result<git::LooseView, String> {
+async fn loose_ends(app: AppHandle, repo: String, fresh: bool) -> Result<LooseReply, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if !app.state::<Shared>().lock().unwrap().iter().any(|x| x.repo.as_ref() == Some(&repo)) {
-            return Err("unknown project".into());
-        }
+        known_repo(&app, &repo)?;
         let cache = app.state::<LooseCache>();
-        if let Some((_, l)) = cache.0.lock().unwrap().get(&repo).filter(|c| !fresh && now() < c.0 + 30) {
-            return Ok(git::view(l, &loose_hidden(&repo)));
+        if let Some((_, l, merged)) = cache.0.lock().unwrap().get(&repo).filter(|c| !fresh && now() < c.0 + 30) {
+            return Ok(LooseReply { view: git::view(l, &loose_hidden(&repo)), merged: merged.clone() });
         }
-        let l = git::loose_ends(&repo)?;
-        let v = git::view(&l, &loose_hidden(&repo));
-        cache.0.lock().unwrap().insert(repo, (now(), l));
-        Ok(v)
+        let (l, merged) = git::loose_ends(&repo, &env::var("PATH").unwrap_or_default(), &|| in_use(&app))?;
+        let view = git::view(&l, &loose_hidden(&repo));
+        cache.0.lock().unwrap().insert(repo, (now(), l, merged.clone()));
+        Ok(LooseReply { view, merged })
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// Remove the merged branches the user confirmed, with their worktrees. `git::clean` checks each one again just before.
+/// One that must stay does not stop the others; the error names it.
+#[tauri::command]
+async fn clean_merged(app: AppHandle, repo: String, items: Vec<git::Merged>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        static LOCK: Mutex<()> = Mutex::new(()); // the phone and the widget can ask at once
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        known_repo(&app, &repo)?;
+        let path = env::var("PATH").unwrap_or_default();
+        let kept: Vec<_> = items.iter().filter_map(|m| git::clean(&repo, &path, m, &|| in_use(&app)).err().map(|e| format!("{}: {e}", m.name))).collect();
+        app.state::<LooseCache>().0.lock().unwrap().remove(&repo);
+        if kept.is_empty() { Ok(()) } else { Err(kept.join("\n")) }
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -1012,6 +1057,23 @@ fn start_dir(dir: &str, resume: Option<&str>) -> String {
     start.filter(|d| Path::new(d).is_dir()).unwrap_or_else(|| dir.into())
 }
 
+/// What each listed session did, turn by turn. Lock order: sessions first, then this.
+struct StoryState(Mutex<Stories>);
+
+fn seed_of(s: &[Session], id: &str) -> Vec<story::Turn> {
+    s.iter().find(|x| x.id == id).map(|x| story::seed(&x.exchanges, &x.steps)).unwrap_or_default()
+}
+
+/// The turns of a listed session that began at `since` or later.
+#[tauri::command]
+fn story(s: tauri::State<Shared>, st: tauri::State<StoryState>, id: String, since: u64) -> Vec<story::Turn> {
+    let s = s.lock().unwrap();
+    if !s.iter().any(|x| x.id == id) {
+        return vec![];
+    }
+    st.0.lock().unwrap().get(&id, since, || seed_of(&s, &id))
+}
+
 #[tauri::command]
 fn home_dir() -> String {
     env::var("HOME").unwrap_or_default()
@@ -1127,6 +1189,12 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voi
                 let mut s = shared.lock().unwrap();
                 let before = s.iter().find(|x| x.id == sid).map_or((None, false), mark);
                 let ended = (name == "SessionEnd" && main_turn).then(|| s.iter().find(|x| x.id == sid).cloned()).flatten();
+                // Before `apply`: a story begins with what was known until now. Demo sessions keep none.
+                if !demo::on() && s.iter().any(|x| x.id == sid) {
+                    let state = app.state::<StoryState>();
+                    let mut st = state.0.lock().unwrap();
+                    if ended.is_some() { st.forget(sid) } else { st.fold(sid, &ev, now(), || seed_of(&s, sid)) }
+                }
                 apply(&mut s, &ev, now());
                 if let Some((m, n)) = usage {
                     set_usage(&mut s, sid, &m, n);
@@ -1330,6 +1398,7 @@ fn main() {
         .manage(Live(Mutex::new(cfg)))
         .manage(Mutex::new(Game::default()))
         .manage(Rec(Mutex::new(None)))
+        .manage(StoryState(Mutex::new(Stories::new(state_file().with_file_name("story")))))
         .manage(LooseCache(Mutex::new(HashMap::new())))
         .manage(Armed(Mutex::new(None)))
         .on_window_event(|w, e| {
@@ -1349,7 +1418,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![get_sessions, get_usage, answer, jump, get_dictate, dictate, talk, say, unqueue, send_ci, set_ci_auto, send_review, merge_pr, changes, loose_ends, hide_loose, say_all, broadcast_targets, get_instruction, set_instruction, save_paste, open_shell, close_session, get_muted, toggle_mute, get_theme, get_settings, set_setting, list_sounds, set_sound, preview_sound, open_config, get_filter, set_filter, get_size, size_step, set_hit_area, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, get_recent, summarize, digest, demo_mode, home_dir])
+        .invoke_handler(tauri::generate_handler![get_sessions, get_usage, answer, jump, get_dictate, dictate, talk, say, unqueue, send_ci, set_ci_auto, send_review, merge_pr, changes, loose_ends, hide_loose, say_all, broadcast_targets, get_instruction, set_instruction, save_paste, open_shell, close_session, get_muted, toggle_mute, get_theme, get_settings, set_setting, list_sounds, set_sound, preview_sound, open_config, get_filter, set_filter, get_size, size_step, set_hit_area, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, get_recent, summarize, digest, demo_mode, home_dir, clean_merged, story])
         .setup(move |app| {
             let h = app.handle().clone();
             let toggle = MenuItem::with_id(app, "toggle", "Show / Hide", true, None::<&str>)?;

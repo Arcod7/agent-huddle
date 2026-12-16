@@ -184,7 +184,26 @@ async fn call(app: AppHandle, cmd: &str, a: Value, body: &[u8], mime: &str) -> R
             repo_in_root(&app, &id).await?;
             ok(merge_pr(app, id, arg(&a, "sha")?).await?)
         }
-        "loose_ends" => ok(loose_ends(app, arg(&a, "repo")?, arg(&a, "fresh")?).await?),
+        "loose_ends" => {
+            let mut l = loose_ends(app.clone(), arg(&a, "repo")?, arg(&a, "fresh")?).await?;
+            let repo: String = arg(&a, "repo")?;
+            tauri::async_runtime::spawn_blocking(move || {
+                let root = conf(&app).remote.root;
+                for m in &mut l.merged {
+                    if let Err(e) = remote::all_in_root(root.as_deref(), &repo, &m.path) {
+                        (m.files, m.kept) = (vec![], Some(e));
+                    }
+                }
+                ok(l)
+            }).await.map_err(|e| e.to_string())?
+        }
+        "clean_merged" => {
+            // It deletes: the repo and every folder must be under `root`. `clean` then refuses a path that is not the branch's own.
+            let (repo, items): (String, Vec<huddle_core::git::Merged>) = (arg(&a, "repo")?, arg(&a, "items")?);
+            let (app2, repo2, paths) = (app.clone(), repo.clone(), items.iter().filter_map(|m| m.path.clone()).collect::<Vec<_>>());
+            tauri::async_runtime::spawn_blocking(move || remote::all_in_root(conf(&app2).remote.root.as_deref(), &repo2, &paths)).await.map_err(|e| e.to_string())??;
+            ok(clean_merged(app, repo, items).await?)
+        }
         "say_all" => say_all(app, arg(&a, "text")?).await,
         "summarize" => ok(summarize(app.state(), app.state(), app.state(), arg(&a, "id")?).await?),
         "digest" => ok(digest(app.state(), app.state(), arg(&a, "ids")?).await?),
@@ -210,6 +229,7 @@ fn blocking(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
     match cmd {
         "get_sessions" => ok(get_sessions(app.state())),
         "get_usage" => ok(get_usage(app.state())),
+        "story" => ok(story(app.state(), app.state(), arg(a, "id")?, arg(a, "since")?)),
         "get_theme" => ok(get_theme(app.clone())),
         "get_recent" => ok(get_recent(app.state())),
         "demo_mode" => ok(demo_mode()),

@@ -22,7 +22,7 @@
 <details class="changes" bind:open>
   <summary>Changes{#if got}{" "}({got.files.length}{got.cut ? "+" : ""}) <span class="add">+{sum("add")}</span> <span class="del">−{sum("del")}</span>{/if}</summary>
   {#if err}<div class="note">{err}</div>
-  {:else if !got}<div class="note">Reading…</div>
+  {:else if !got}<div class="note reading">Reading…</div>
   {:else}
     <div class="note">{got.files.length ? `Compared with ${got.base}, uncommitted work included` : `No changes compared with ${got.base}`}</div>
     {#each got.files as f (f.path)}

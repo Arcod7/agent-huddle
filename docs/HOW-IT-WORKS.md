@@ -75,7 +75,11 @@ Wayland clients cannot force their own stacking. Add a window rule: System Setti
 
 ⋯ → **Tell all agents** has two fields. **Send to all** types one message into every session that is at its prompt (in tmux, `Session::takes_broadcast`, the same rule as Reply). Busy sessions get it queued (below), never typed at once: after a permission timeout or a "terminal" answer the card says Working while the terminal still shows the dialog, and the Enter we type would confirm it. Same path as Reply (`send-keys -l`, one line, no control characters) and the same Game mode guard. **Standing instruction** saves `instruction.md` (see `UserPromptSubmit` above); Clear deletes it.
 
-**Message queue.** A reply to a busy tmux session (`Session::can_queue`) is kept in the session (`queued`, saved in `state.json`, at most 10) and shown on its card with a cancel button. When the session is back at a plain prompt, the daemon types the oldest one, then waits for that turn to end before the next. It stays queued while a dialog is open, when one of the last lines of the reply is a question (it would be read as the answer; **Send now** sends it anyway), and after an API error. Interrupting a turn with Esc raises no hook, so the queue waits for the next turn's end. `/clear` and closing the session drop it.
+**Story.** `huddle-core/src/story.rs` folds the same hook events into turns: prompt, reply, and each tool call with its argument (200 characters), result and edited lines. `PostToolUse` of Edit and Write carries `structuredPatch` (checked on a live session, 2026-12-16); a new file has only `content`. The turns stay out of the session broadcast and are read with the `story` command. A test command behind a pipe exits well even when tests fail, so its output is searched for a failure count; when it says nothing the result is "not known".
+
+**Replies with line breaks** go in as one bracketed paste (`tmux paste-buffer -p -r`), then Enter. Other control characters are refused.
+
+**Message queue.** A reply to a busy tmux session (`Session::can_queue`) is kept in the session (`queued`, saved in `state.json`, at most 10) and shown on its card with a cancel button. When the session is back at a plain prompt, the daemon types the oldest one, then waits for that turn to end before the next. Background subagents do not hold it back. When one of the last lines of the reply is a question, your message starts with a note that it was written before the reply, so it is not taken as the answer; a CI message waits instead. It stays queued while a dialog is open and after an API error. Interrupting a turn with Esc raises no hook, so the queue waits for the next turn's end. **Send now** types it at once, also while the agent works: Claude Code reads it at its next step. The daemon first checks that the terminal shows the input box, as Enter in a dialog would confirm it. `/clear` and closing the session drop it.
 
 **Changes** (detail view) is `git diff` from the merge-base with the remote's default branch to the working tree, plus untracked files: at most 100 files, 400 lines each, shown as plain text. It never writes to the repo (no index update, no optional locks) and runs no external diff or textconv program.
 
@@ -98,6 +102,18 @@ Wayland clients cannot force their own stacking. Add a window rule: System Setti
 - Known limit: a run restarted by hand on GitHub shows up at the agent's next turn end.
 
 `huddle-sim` fakes GitHub's answer with a `PrStatus` line on the socket, next to the hook events.
+
+**Merged** (in Loose ends) lists local branches with a merged PR, with their worktree. **Clean up** asks for confirmation with the exact folders, branches and ignored files (build output such as `target/`, `node_modules/` and `dist/` is not named), then removes the worktree (`git worktree remove`, never `--force`) and deletes the branch, only while it is still at the checked commit (`git update-ref -d`). Merged means: GitHub has a merged PR from a branch of that name in this repo (not a fork), and the local branch is at the PR's last commit or behind it, so squash merges count. The daemon checks everything again right before each deletion and refuses an item that differs from what you confirmed. Remote branches, stashes and PRs closed without a merge are never touched. Without `gh` the group is empty.
+
+An item stays, with the reason shown and no way to force it, when:
+
+- it is the default branch (GitHub's answer, `origin/HEAD`, `main` or `master`), the main checkout, or a symbolic ref to another branch;
+- it also has an open PR, it has commits that are not in the merged PR, or the PR's commit is not in this clone to compare;
+- the worktree has uncommitted or untracked files, files marked `assume-unchanged` or `skip-worktree`, a submodule, another worktree or git repo inside it, or more than 100 ignored files;
+- the worktree is locked, its folder is missing, or the branch is checked out twice;
+- a merge, rebase, cherry-pick, revert or bisect is in progress, or a stash was made on the branch;
+- an agent's folder is the worktree, inside it or above it, an agent edited a file in it this turn, or any process you own has its current folder in it (`/proc/*/cwd`; processes of other users cannot be seen);
+- a check fails or takes too long.
 
 ## Mascot movements
 
