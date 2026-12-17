@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { tick, untrack, type Snippet } from "svelte";
+  import { onMount, tick, untrack, type Snippet } from "svelte";
+  import { quiet } from "./pop";
   import Ask from "./Ask.svelte";
   import Changes from "./Changes.svelte";
   import Chapter from "./Chapter.svelte";
-  import { detailView, splitTodo } from "./detail";
+  import { detailView, sentence, splitTodo } from "./detail";
   import Footer from "./Footer.svelte";
   import Mascot from "./Mascot.svelte";
   import { md } from "./md";
@@ -14,6 +15,7 @@
   import Refs from "./Refs.svelte";
   import Reply from "./Reply.svelte";
   import { chapter, known, merge, stages, subFor, type Stage } from "./story";
+  import { gist, line } from "./inbox";
   import Summary from "./Summary.svelte";
   import Spark from "./Spark.svelte";
   import Todo from "./Todo.svelte";
@@ -53,13 +55,65 @@
   let opened = $state<Record<string, boolean>>({});
   let past = $state(0); // how many chapters are in History
   let history = $state(false);
-  // Subagents show on the line of the call that started them. A box at the bottom keeps the others: not found in the turns,
-  // or still running in a chapter that is folded or in History.
+  // Subagents show on the line of the call that started them, and in the crew above. A box at the bottom keeps those not found in the turns.
   const home = $derived(new Map(turns.flatMap((t, i) => t.acts.filter((a) => a.tool === "Agent" || a.tool === "Task").map((a) => [subFor(a, s.subs)?.id, keys[i]] as const))));
-  const loose = $derived(s.subs.filter((g) => {
-    const k = home.get(g.id);
-    return !k || (!g.ended_at && !(opened[k] && (history || keys.indexOf(k) >= past)));
-  }));
+  const loose = $derived(s.subs.filter((g) => !home.has(g.id)));
+  const CREW = 6; // subagents in the crew row; older ones are still on their lines
+  // What the mascot says: the open request, else the first sentence of its last reply; nothing rather than a raw command or cut text.
+  const says = $derived(sentence(s.pending ? gist(s) : line(turns.findLast((t) => t.reply)?.reply ?? "")));
+  // The scene folds into one sticky line while you read down the story; both ends of the threshold differ so it cannot flicker.
+  let folded = $state(false);
+  const words: Record<string, string> = { working: "Working", done: "Done", idle: "Idle", waiting: "Needs you", error: "Error", ended: "Ended" }; // short: never cut
+  // Only your own scrolling folds it: the jump to the reply on opening must not shrink the scene under your eyes.
+  let yours = false;
+  const touched = () => (yours = true);
+  const scrolled = () => yours && fold(mid.scrollTop > (folded ? 8 : 80));
+  let scene: HTMLElement;
+  let hero: HTMLElement;
+  const ease = "cubic-bezier(0.22, 1, 0.36, 1)";
+  /** From where it was to where it is (FLIP): the mascot moves and scales, the scene slides to its new height, 200 ms. */
+  async function fold(v: boolean) {
+    if (v === folded) return;
+    if (quiet()) return void (folded = v);
+    const [h0, r0] = [scene.offsetHeight, hero.getBoundingClientRect()];
+    folded = v;
+    await tick();
+    const [h1, r1] = [scene.offsetHeight, hero.getBoundingClientRect()];
+    scene.animate([{ height: `${h0}px` }, { height: `${h1}px` }], { duration: 200, easing: ease });
+    hero.animate([{ transform: `translate(${r0.left - r1.left}px, ${r0.top - r1.top}px) scale(${r0.width / r1.width})` }, { transform: "none" }], { duration: 200, easing: ease });
+  }
+  // Opening an agent: its mascot flies from its row in the list to the scene and grows, then the bubble and the chapters come in one after another.
+  onMount(() => {
+    if (quiet()) return;
+    const from = document.querySelector(`.irow[data-drop="${CSS.escape(s.id)}"] > .m`)?.getBoundingClientRect();
+    const to = hero.getBoundingClientRect();
+    if (from && from.width && from.bottom > 0 && from.top < innerHeight) {
+      hero.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})` }, { transform: "none" }], { duration: 260, easing: ease });
+    } else hero.animate([{ transform: "scale(0.85)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 220, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" });
+    const rise = [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }];
+    scene.querySelector(".bubble")?.animate([{ opacity: 0, transform: "translateX(-6px)" }, { opacity: 1, transform: "none" }], { duration: 200, delay: 120, easing: ease, fill: "backwards" });
+    [...scene.querySelectorAll(".mate"), ...mid.querySelectorAll(".column > *")].slice(0, 8).forEach((el, n) => el.animate(rise, { duration: 220, delay: 160 + n * 30, easing: ease, fill: "backwards" }));
+  });
+  const running = $derived(s.subs.filter((g) => !g.ended_at));
+  /** A crew member's line in the story, opened (its chapter too), else its box at the bottom. */
+  async function meet(id: string, from?: EventTarget | null) {
+    // the mini that was clicked gives a small hop
+    if (!quiet()) (from as Element | null)?.querySelector(".m")?.animate([{ transform: "none" }, { transform: "translateY(-5px)" }, { transform: "none" }], { duration: 260, easing: "ease-out" });
+    const k = home.get(id);
+    if (k) {
+      opened[k] = true;
+      if (keys.indexOf(k) < past) history = true;
+      await tick();
+    }
+    const el = mid.querySelector<HTMLElement>(`[data-sub="${CSS.escape(id)}"]`);
+    const box = el?.querySelector("details") ?? (el instanceof HTMLDetailsElement ? el : null);
+    if (box) box.open = true;
+    if (!el) return;
+    el.scrollIntoView({ block: "start" }); // its report opens below it: centred, a long one would push the line out of sight
+    el.classList.remove("halo");
+    void el.offsetWidth; // restarts it
+    el.classList.add("halo");
+  }
   $effect.pre(() => {
     const ks = keys;
     untrack(() => {
@@ -78,9 +132,9 @@
     left = mid.scrollTop;
   });
 
-  const hit = (el: Element | null | undefined) => {
+  const hit = (el: Element | null | undefined, block: ScrollLogicalPosition = "center") => {
     if (!el) return;
-    el.scrollIntoView({ block: "center" });
+    el.scrollIntoView({ block });
     el.classList.remove("hit");
     void (el as HTMLElement).offsetWidth; // restarts the highlight
     el.classList.add("hit");
@@ -121,7 +175,6 @@
 
 <div class="detail desk-detail" data-drop={s.id} data-session={s.id} data-menu={s.id} data-need={need?.icon}>
   <div class="top">
-    <Mascot id={s.id} state={s.state} need={need?.icon} follow {s} {flash} size={44} />
     <div class="who">
       <h2>{nick(s.id)} <span>{s.task ?? s.dir}</span></h2>
       <div class="sub"><span class="dir" title={s.cwd}>{s.dir}</span><Refs issue={s.issue} pr={s.pr} view={s.pr_watch.view} {fail} />{#if flash}<b class="flash">{flash}</b>{/if}</div>
@@ -137,7 +190,31 @@
       {/each}
     </nav>
   {/if}
-  <div class="mid" bind:this={mid}>
+  <!-- The agent and its crew stay in sight above the story: what it says now, and each subagent, live or done. -->
+  <div class="scene" class:folded bind:this={scene}>
+    <div class="column">
+      <div class="stage">
+        <span class="hero" bind:this={hero}><Mascot id={s.id} state={s.state} need={need?.icon} follow {s} {flash} size={folded ? 44 : 96} /></span>
+        {#if s.pending}<button class="bubble ask" title="Answer it" onclick={() => hit(mid.querySelector(".request"), "start")}>{#if !folded}{@render spoken(says)} {/if}<span class="go">Answer ↓</span></button>
+        {:else if says && !folded}<p class="bubble">{@render spoken(says)}</p>
+        {:else if folded}<span class="state">{words[s.state] ?? s.state}</span>{/if}
+        {#if folded}{#each running as g (g.id)}<button class="dot" title="{g.desc || g.kind}: {g.tool || 'starting'}" onclick={(e) => meet(g.id, e.currentTarget)}><Mascot id={g.id} state="working" size={20} /></button>{/each}{/if}
+      </div>
+      {#if s.subs.length && !folded}
+        <div class="crew">
+          {#each s.subs.slice(-CREW) as g (g.id)}
+            <button class="mate" class:run={!g.ended_at} title={g.ended_at ? "Show its report" : "Show where it started"} onclick={(e) => meet(g.id, e.currentTarget)}>
+              <Mascot id={g.id} state={g.ended_at ? "done" : "working"} size={44} />
+              <span class="tx"><b>{g.desc || g.kind}</b><span class="st">{g.ended_at ? "done" : g.tool || "starting"}</span></span>
+            </button>
+          {/each}
+          {#if s.subs.length > CREW}<span class="more">+{s.subs.length - CREW} earlier</span>{/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+  <!-- svelte-ignore a11y_no_static_element_interactions (these only note that you, not the page, moved the story) -->
+  <div class="mid" bind:this={mid} onscroll={scrolled} onwheel={touched} ontouchstart={touched} onkeydown={touched} onpointerdown={touched}>
     <div class="column">
       {#if past}
         <button class="hist" aria-expanded={history} onclick={() => (history = !history)}>History <span>{past} earlier message{past === 1 ? "" : "s"}</span></button>
@@ -145,7 +222,7 @@
       {#each turns as t, i (keys[i])}
         {@const last = i === turns.length - 1}
         {#if i >= past || history}
-          <Chapter {t} id={keys[i]} {file} subs={s.subs} live={live && last} pending={last ? s.pending : null} open={!!opened[keys[i]]} toggle={() => (opened[keys[i]] = !opened[keys[i]])} reply={last && t.reply ? said : undefined} />
+          <Chapter {t} id={keys[i]} {file} {meet} subs={s.subs} live={live && last} pending={last ? s.pending : null} open={!!opened[keys[i]]} toggle={() => (opened[keys[i]] = !opened[keys[i]])} reply={last && t.reply ? said : undefined} />
         {/if}
       {:else}<Spark text={s.subtitle} />{/each}
       {#if note}<p class="note" class:bad={s.state === "error"}>{note}</p>{/if}
@@ -159,8 +236,8 @@
         </details>
       {/if}
       {#each loose as g (g.id)}
-        <details class="box">
-          <summary>{g.kind} <span>{g.desc}</span> <em>{g.ended_at ? "done" : g.tool || "starting"}</em></summary>
+        <details class="box" data-sub={g.id}>
+          <summary><Mascot id={g.id} state={g.ended_at ? "done" : "working"} size={20} /> {g.kind} <span>{g.desc}</span> <em>{g.ended_at ? "done" : g.tool || "starting"}</em></summary>
           <div class="md">{#if g.result}{@html md(g.result)}{:else}{g.ended_at ? "Done, no result." : "Still running."}{/if}</div>
         </details>
       {/each}
@@ -177,6 +254,11 @@
     </div>
   </div>
 </div>
+
+{#snippet spoken(t: string)}
+  <!-- A new sentence rises word by word, like the spark: 40 ms apart, 300 ms at most. -->
+  {#key t}<span class="words">{#each t.split(" ") as w, n}<span style:--n={Math.min(n, 7)}>{w}</span>{/each}</span>{/key}
+{/snippet}
 
 {#snippet todo()}
   {#key s.todo.join("\n")}<Todo {s} can={v.reply && !s.pending} {fail} />{/key}
@@ -217,6 +299,32 @@
   .bad > .mk { background: #ef5350; border-color: #ef5350; }
   .old > .mk { color: #d6d6d6; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .scene { flex: none; padding: 12px 14px 10px 24px; border-bottom: 1px solid #2e2e2e; scrollbar-gutter: stable; overflow: hidden; }
+  .scene .column { gap: 10px; }
+  .stage { display: flex; align-items: center; gap: 16px; }
+  .stage > :global(*:first-child) { flex: none; }
+  .scene.folded { padding-block: 6px; }
+  .folded .stage { gap: 10px; }
+  .state { color: #a0a0a0; font-size: 13px; }
+  .folded .bubble { flex: none; padding-block: 6px; font-size: 13.5px; }
+  .dot { flex: none; display: inline-flex; padding: 0; background: none; border: 0; cursor: pointer; }
+  button.bubble { font: inherit; color: var(--text); text-align: left; border: 0; cursor: pointer; }
+  .go { color: var(--need, var(--lime)); font-weight: 600; white-space: nowrap; }
+  /* its tail points left at the mascot; the bubble's own corner, so no bubble means no tail */
+  .bubble::before { content: ""; position: absolute; left: 0; top: 50%; width: 12px; height: 12px; background: inherit; border-radius: 2px; transform: translate(-50%, -50%) rotate(45deg); }
+  .bubble { position: relative; flex: 1; margin: 0; background: var(--card); border-radius: 14px; padding: 10px 14px; font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; user-select: text; }
+  .bubble.ask { background: color-mix(in srgb, var(--need, var(--lime)) 12%, var(--card)); }
+  .crew { display: flex; gap: 8px; align-items: center; overflow-x: auto; scrollbar-width: none; }
+  .mate { flex: 0 0 210px; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 6px; background: var(--card); border: 0; border-left: 3px solid var(--done); border-radius: 10px; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+  .mate.run { border-left-color: var(--lime); }
+  .mate:hover { background: #2c2c2c; }
+  .mate > :global(*:first-child) { flex: none; }
+  .tx { min-width: 0; display: flex; flex-direction: column; }
+  .tx b { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tx .st { font-size: 12px; color: var(--done); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mate.run .st { color: var(--lime); }
+  .more { flex: none; font-size: 12px; color: #a0a0a0; }
+  .box summary :global(svg), .box summary > :global(*:first-child) { vertical-align: middle; }
   .mid { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 14px 20px 24px; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #3a3a3a transparent; position: relative; }
   .column { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
   .column > :global(*) { flex: none; min-width: 0; }
@@ -240,6 +348,13 @@
   .rep { flex: none; padding: 10px 24px 14px; }
   .rep .column { gap: 6px; }
   .rep :global(.queued) { max-height: 20vh; overflow-y: auto; }
+  .hero { display: inline-flex; flex: none; transform-origin: 0 0; }
+  .words > span { display: inline-block; margin-right: 0.27em; animation: rise 0.26s cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--n) * 40ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  /* a crew card's line: a halo that spreads and fades, the line's own colours stay */
+  .mid :global(.halo) { animation: halo 0.8s ease-out; }
+  @keyframes halo { from { outline: 2px solid color-mix(in srgb, var(--lime) 70%, transparent); outline-offset: 0; } to { outline: 2px solid transparent; outline-offset: 9px; } }
+  @media (prefers-reduced-motion: reduce) { .words > span, .mid :global(.halo) { animation: none; } }
   .mid :global(.hit) { animation: hit 1.4s; }
   @keyframes hit { 0%, 30% { background: #46501d; } }
   @media (prefers-reduced-motion: reduce) { .mid :global(.hit) { animation: none; background: #2b3016; } }
