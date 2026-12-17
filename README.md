@@ -4,7 +4,7 @@
 
 <p align="center"><b>A small always-on-top widget that watches every Claude Code session you run.</b></p>
 
-https://github.com/user-attachments/assets/c86ffac9-a8a3-4552-bd4f-5c6745b753de
+https://github.com/user-attachments/assets/bccb102d-1861-48dd-9ef4-67830cee3ae4
 
 Each agent gets a card and a little mascot. When one needs you (a permission, a question, a plan to approve), you answer from the widget, without leaving your editor or your game.
 
