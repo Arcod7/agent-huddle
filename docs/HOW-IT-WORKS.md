@@ -73,14 +73,14 @@ Wayland clients cannot force their own stacking. Add a window rule: System Setti
 
 ## macOS
 
-`huddle-core/src/macos.rs` replaces the Linux tools with commands every Mac has.
+`huddle-core/src/macos/` replaces the Linux tools with commands every Mac has.
 
 - **Socket**: macOS has no `XDG_RUNTIME_DIR`, so it is `~/.local/state/agent-huddle/huddle.sock`.
 - **Start at login**: a LaunchAgent, `~/Library/LaunchAgents/dev.huddle.agent.plist`. launchd gives a bare `PATH`, so `make install` writes yours in it (and your `XDG_*` variables): run it again when `tmux`, `gh` or `claude` move.
 - **Jump** brings the terminal app forward with `open`, with its last used window, not always the one that shows the session.
 - **New terminals** open in the app that handles `.command` files: Terminal, unless you chose another in Finder (Get Info > Open with).
 - **Notifications** go through `osascript`, so macOS lists them under Script Editor. Sounds play with `afplay`.
-- **Replies outside tmux**: for Claude Code in iTerm or Terminal, replies, the queue and Verified are typed into its tab with `osascript` (`huddle-core/src/mac_terminal.rs`). The tab is found by the tty of the running agent, and nothing is typed when the agent is gone or its input box is not on the screen. macOS asks once to let huddled control the app (Privacy & Security > Automation), and may ask again after a rebuild. Codex, VS Code's terminal and the model switch still need tmux.
+- **Replies outside tmux**: for Claude Code in iTerm or Terminal, replies, the queue and Verified are typed into its tab with `osascript` (`huddle-core/src/macos/reply.rs`). The tab is found by the tty of the running agent, and nothing is typed when the agent is gone or its input box is not on the screen. macOS asks once to let huddled control the app (Privacy & Security > Automation), and may ask again after a rebuild. Codex, VS Code's terminal and the model switch still need tmux.
 - **Clicks through the empty part**: the window cannot have an input region, so it ignores the mouse while the pointer is away from the panel (checked 20 times a second while shown).
 - **Not there**: global shortcuts, and game mode (use a Focus to silence notifications).
 

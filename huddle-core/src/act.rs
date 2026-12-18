@@ -1,5 +1,5 @@
 //! Jump / close helpers: pid walks, tmux and KWin command building. Process spawning stays in huddled.
-use crate::{mac_terminal, macos, Ref, Session};
+use crate::{macos, Ref, Session};
 use std::process::Command;
 use std::{env, fs};
 
@@ -442,8 +442,8 @@ pub(crate) const NO_PROMPT: &str = "its terminal does not show the prompt, a dia
 
 /// `send_text` while the agent works: Claude Code takes it at the next step. Only when its input box is on the screen.
 pub fn send_text_busy(pane: &str, text: &str) -> Result<(), String> {
-    if mac_terminal::owns(pane) {
-        return mac_terminal::send(pane, text);
+    if macos::reply::owns(pane) {
+        return macos::reply::send(pane, text);
     }
     if !input_box(&tmux(&["capture-pane", "-p", "-t", pane])?) {
         return Err(NO_PROMPT.into());
@@ -453,8 +453,8 @@ pub fn send_text_busy(pane: &str, text: &str) -> Result<(), String> {
 
 /// Type `text` as the next prompt into tmux `pane` and press Enter. Argv only, never a shell.
 pub fn send_text(pane: &str, text: &str) -> Result<(), String> {
-    if mac_terminal::owns(pane) {
-        return mac_terminal::send(pane, text);
+    if macos::reply::owns(pane) {
+        return macos::reply::send(pane, text);
     }
     if !pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
         return Err("bad tmux pane".into());

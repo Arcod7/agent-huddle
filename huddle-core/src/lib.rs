@@ -6,7 +6,6 @@ pub mod demo;
 pub mod git;
 pub mod keys;
 pub mod launch;
-pub mod mac_terminal;
 pub mod macos;
 pub mod pr;
 pub mod remote;
@@ -971,7 +970,7 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
     x.term_program = s(ev, "term_program").map(Into::into).or(x.term_program.take());
     x.ppid = ev.get("ppid").and_then(Value::as_u64).or(x.ppid);
     x.agent = s(ev, "agent").map(Into::into).or(x.agent.take());
-    x.app_pane = mac_terminal::pane(x);
+    x.app_pane = macos::reply::pane(x);
     x.mode = s(ev, "permission_mode").map_or(std::mem::take(&mut x.mode), Into::into);
     let sub = ev.get("agent_id").is_some(); // subagent events must not flip the parent's state
     // Subagents keyed by agent_id, so duplicate events cannot drift the count. Any event carrying an id means it runs.

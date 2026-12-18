@@ -5,6 +5,8 @@ use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
+pub mod reply;
+
 fn ps(field: &str, pid: u64) -> Option<String> {
     act::run(Command::new("ps").args(["-o", field, "-p", &pid.to_string()])).ok().filter(|s| !s.is_empty())
 }
