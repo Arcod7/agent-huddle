@@ -12,7 +12,8 @@ use axum::{
 };
 use huddle_core::remote::{self, COMMANDS, PASTE_MAX};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use std::sync::LazyLock;
+use tokio::sync::{broadcast, watch};
 
 /// The events the app emits that a browser also shows.
 const EVENTS: [&str; 7] = ["sessions", "names", "toast", "triage", "usage", "config", "theme"];
@@ -25,38 +26,61 @@ struct Web {
     local: bool,
 }
 
+pub static ON: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
+
 pub fn start(app: AppHandle) {
     let r = conf(&app).remote;
-    let mut remote_addr = r.enabled.then(|| remote::check_bind(&r.bind, r.force_bind).map_err(|e| eprintln!("huddled: {e}")).ok()).flatten();
-    let local_addr = r.local_bind.as_deref().and_then(|b| remote::check_local(b).map_err(|e| eprintln!("huddled: {e}")).ok());
-    if remote_addr.is_some() && r.secret.is_empty() {
-        let done = remote::new_secret().map_err(|e| e.to_string()).and_then(|s| set_cfg(&app, &[("remote", "secret", format!("\"{s}\""))]));
-        match done {
-            Ok(()) => eprintln!("huddled: remote: secret generated in {}", config::path()),
-            Err(e) => {
-                eprintln!("huddled: remote: no secret: {e}");
-                remote_addr = None;
-            }
-        }
-    }
-    if remote_addr.is_none() && local_addr.is_none() {
-        return;
-    }
     let (tx, _) = broadcast::channel(64);
     for name in EVENTS {
         let tx = tx.clone();
         app.listen_any(name, move |e| {
-            let _ = tx.send(format!(r#"{{"event":"{name}","payload":{}}}"#, e.payload()));
+            if tx.receiver_count() > 0 {
+                let _ = tx.send(format!(r#"{{"event":"{name}","payload":{}}}"#, e.payload()));
+            }
         });
     }
-    for (addr, local) in [(remote_addr, false), (local_addr, true)] {
-        if let Some(addr) = addr {
-            run(addr, Web { app: app.clone(), tx: tx.clone(), local });
-        }
+    if let Some(addr) = r.local_bind.as_deref().and_then(|b| remote::check_local(b).map_err(|e| eprintln!("huddled: {e}")).ok()) {
+        tauri::async_runtime::spawn(run(addr, Web { app: app.clone(), tx: tx.clone(), local: true }));
     }
+    ON.send_replace(r.enabled);
+    tauri::async_runtime::spawn(async move {
+        let mut on = ON.subscribe();
+        while on.wait_for(|x| *x).await.is_ok() {
+            if let Some(addr) = remote_addr(&app) {
+                tokio::select! {
+                    _ = run(addr, Web { app: app.clone(), tx: tx.clone(), local: false }) => {}
+                    _ = off(false) => {}
+                }
+            }
+            off(false).await;
+        }
+    });
 }
 
-fn run(addr: std::net::SocketAddr, web: Web) {
+async fn off(local: bool) {
+    if local {
+        std::future::pending::<()>().await;
+    }
+    let _ = ON.subscribe().wait_for(|x| !x).await;
+}
+
+fn remote_addr(app: &AppHandle) -> Option<std::net::SocketAddr> {
+    let r = conf(app).remote;
+    let addr = remote::check_bind(&r.bind, r.force_bind).map_err(|e| eprintln!("huddled: {e}")).ok()?;
+    if r.secret.is_empty() {
+        let done = remote::new_secret().map_err(|e| e.to_string()).and_then(|s| set_cfg(app, &[("remote", "secret", format!("\"{s}\""))]));
+        match done {
+            Ok(()) => eprintln!("huddled: remote: secret generated in {}", config::path()),
+            Err(e) => {
+                eprintln!("huddled: remote: no secret: {e}");
+                return None;
+            }
+        }
+    }
+    Some(addr)
+}
+
+async fn run(addr: std::net::SocketAddr, web: Web) {
     let router = Router::new()
         .route("/api/events", get(events))
         .route("/api/file", get(file))
@@ -69,27 +93,25 @@ fn run(addr: std::net::SocketAddr, web: Web) {
         .layer(DefaultBodyLimit::max(PASTE_MAX))
         .layer(middleware::from_fn_with_state(web.clone(), auth))
         .with_state(web);
-    tauri::async_runtime::spawn(async move {
-        let mut waiting = false;
-        let l = loop {
-            match tokio::net::TcpListener::bind(addr).await {
-                Ok(l) => break l,
-                // At boot tailscale0 may not have its IP yet: wait for it instead of giving up (#118).
-                Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
-                    if !waiting {
-                        eprintln!("huddled: remote: bind {addr}: {e}; retrying every 5 s");
-                        waiting = true;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let mut waiting = false;
+    let l = loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => break l,
+            // At boot tailscale0 may not have its IP yet: wait for it instead of giving up (#118).
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                if !waiting {
+                    eprintln!("huddled: remote: bind {addr}: {e}; retrying every 5 s");
+                    waiting = true;
                 }
-                Err(e) => return eprintln!("huddled: remote: bind {addr}: {e}"),
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
-        };
-        eprintln!("huddled: remote: listening on {addr}");
-        if let Err(e) = axum::serve(l, router).await {
-            eprintln!("huddled: remote: {e}");
+            Err(e) => return eprintln!("huddled: remote: bind {addr}: {e}"),
         }
-    });
+    };
+    eprintln!("huddled: remote: listening on {addr}");
+    if let Err(e) = axum::serve(l, router).await {
+        eprintln!("huddled: remote: {e}");
+    }
 }
 
 async fn auth(State(w): State<Web>, req: Request, next: Next) -> Response {
@@ -115,10 +137,10 @@ async fn auth(State(w): State<Web>, req: Request, next: Next) -> Response {
 
 async fn events(State(w): State<Web>, ws: WebSocketUpgrade) -> Response {
     let rx = w.tx.subscribe();
-    ws.on_upgrade(|s| pump(s, rx))
+    ws.on_upgrade(move |s| pump(s, rx, w.local))
 }
 
-async fn pump(mut s: WebSocket, mut rx: broadcast::Receiver<String>) {
+async fn pump(mut s: WebSocket, mut rx: broadcast::Receiver<String>, local: bool) {
     // A ping keeps a quiet socket alive through NATs and proxies with idle timeouts; the browser answers it itself.
     let mut ping = tokio::time::interval(std::time::Duration::from_secs(30));
     // The page says "visible" or "hidden" (document.visibilityState); while any is visible, no Web Push.
@@ -131,6 +153,7 @@ async fn pump(mut s: WebSocket, mut rx: broadcast::Receiver<String>) {
     };
     loop {
         tokio::select! {
+            _ = off(local) => break,
             _ = ping.tick() => if s.send(Message::Ping(Default::default())).await.is_err() { break },
             m = rx.recv() => match m {
                 Ok(t) => if s.send(Message::Text(t.into())).await.is_err() { break },
@@ -396,13 +419,13 @@ async fn term(State(w): State<Web>, Query(q): Query<TermQuery>, ws: WebSocketUpg
     let cwd = q.id.and_then(|id| find(&w.app, &id).ok()).map(|x| x.cwd).or(r.root.map(|x| huddle_core::launch::expand(&x))).filter(|d| Path::new(d).is_dir()).unwrap_or(home);
     let size = portable_pty::PtySize { cols: q.cols.unwrap_or(80).max(10), rows: q.rows.unwrap_or(24).max(4), pixel_width: 0, pixel_height: 0 };
     ws.on_upgrade(move |s| async move {
-        if let Err(e) = shell(s, name, cwd, size).await {
+        if let Err(e) = shell(s, name, cwd, size, w.local).await {
             eprintln!("huddled: remote: terminal: {e}");
         }
     })
 }
 
-async fn shell(mut s: WebSocket, name: String, cwd: String, size: portable_pty::PtySize) -> Result<(), String> {
+async fn shell(mut s: WebSocket, name: String, cwd: String, size: portable_pty::PtySize, local: bool) -> Result<(), String> {
     use portable_pty::{native_pty_system, CommandBuilder};
     let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
     let mut cmd = CommandBuilder::new("tmux");
@@ -427,6 +450,7 @@ async fn shell(mut s: WebSocket, name: String, cwd: String, size: portable_pty::
     });
     loop {
         tokio::select! {
+            _ = off(local) => break,
             out = rx.recv() => match out {
                 Some(b) => if s.send(Message::Binary(b.into())).await.is_err() { break },
                 None => { let _ = s.send(Message::Close(None)).await; break } // the shell exited

@@ -105,7 +105,7 @@ fn set_cfg(app: &AppHandle, edits: &[(&str, &str, String)]) -> Result<(), String
 }
 
 fn settings(c: &Config) -> serde_json::Value {
-    serde_json::json!({ "size": c.size.name(), "scale": c.scale, "sound": c.sound, "sound_volume": (c.sound_volume as f64 * 100.0).round() / 100.0, "width": c.width, "height": c.height, "permission_timeout_secs": c.permission_timeout_secs, "question_timeout_secs": c.question_timeout_secs, "auto_summary": c.auto_summary, "game_mode": c.game_mode, "accent": c.theme.accent, "sound_attention": c.sound_attention, "sound_done": c.sound_done })
+    serde_json::json!({ "size": c.size.name(), "scale": c.scale, "sound": c.sound, "sound_volume": (c.sound_volume as f64 * 100.0).round() / 100.0, "width": c.width, "height": c.height, "permission_timeout_secs": c.permission_timeout_secs, "question_timeout_secs": c.question_timeout_secs, "auto_summary": c.auto_summary, "game_mode": c.game_mode, "accent": c.theme.accent, "sound_attention": c.sound_attention, "sound_done": c.sound_done, "remote": (c.remote.enabled || !c.remote.secret.is_empty()).then_some(c.remote.enabled) })
 }
 
 #[tauri::command]
@@ -124,6 +124,9 @@ fn set_setting(app: AppHandle, key: String, value: String) -> Result<(), String>
     }
     if key == "game_mode" {
         act::kwin_gamemode(conf(&app).game_mode);
+    }
+    if key == "remote" {
+        web::ON.send_replace(conf(&app).remote.enabled);
     }
     Ok(())
 }

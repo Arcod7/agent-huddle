@@ -2,13 +2,21 @@
   import Icon from "./Icon.svelte";
   import { tick } from "svelte";
   import { hitArea } from "./hit";
-  import { web } from "./transport";
+  import { invoke, listen, web } from "./transport";
   import { ui } from "./ui.svelte";
   import { pushable, pushOn, setPush } from "./push";
   let { fail, muted, needsOnly, onNew, onRecent, onTell, onSettings, onDigest, onNeeds, onMute, onSize, onTerm }: { fail: (e: unknown) => void; muted: boolean; needsOnly: boolean; onNew: () => void; onRecent: () => void; onTell: () => void; onSettings: () => void; onDigest: () => void; onNeeds: () => void; onMute: () => void; onSize: (d: number) => void; onTerm?: () => void } = $props();
   let open = $state(false);
   let notif = $state(false);
   $effect(() => void (open && pushable && pushOn().then((v) => (notif = v))));
+  let remote = $state<boolean | null>(null);
+  $effect(() => {
+    if (web) return;
+    invoke<{ remote: boolean | null }>("get_settings").then((s) => (remote = s.remote), () => {});
+    const un = listen<{ remote: boolean | null }>("config", (e) => (remote = e.payload.remote));
+    return () => void un.then((f) => f());
+  });
+  const toggleRemote = () => invoke("set_setting", { key: "remote", value: String(!remote) }).catch(fail);
   const togglePush = () => setPush(!notif).then((v) => (notif = v), fail);
   // Short window: a menu that would not fit under the button opens from the window's top instead (covers the header).
   let up = $state(false);
@@ -37,6 +45,7 @@
       <button title="Needs me" class:on={needsOnly} onclick={run(onNeeds)}><Icon name="funnel" size={14} /> Needs me only</button>
       {#if !web}
       <button title="Mute" onclick={run(onMute)}><Icon name={muted ? "bell-slash" : "bell"} size={14} /> {muted ? "Unmute" : "Mute"}</button>
+      {#if remote !== null}<button title="Let your phone and other devices reach this widget" aria-pressed={remote} class:on={remote} onclick={toggleRemote}><Icon name={remote ? "link" : "link-slash"} size={14} /> Remote access: {remote ? "on" : "off"}</button>{/if}
       {/if}
       <button title="Settings" onclick={run(onSettings)}><Icon name="cog-6-tooth" size={14} /> Settings</button>
       {#if !web}

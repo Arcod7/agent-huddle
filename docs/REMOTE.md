@@ -33,6 +33,8 @@ allowed_users = ["me@example.com"]
 
 Restart huddled after changing it.
 
+Once set up, **Remote access** in the widget's ⋯ menu turns `enabled` on and off at once: off closes the port and drops the connected devices. `local_bind` stays open.
+
 ## On this PC, without a proxy
 
 To open the web view (the desktop layout with the sidebar) in a browser on the PC that runs huddled, set `local_bind`:
