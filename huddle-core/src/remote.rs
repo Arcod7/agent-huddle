@@ -112,7 +112,7 @@ pub fn local_host(host: Option<&str>) -> bool {
 
 /// `header(name)` gets a lowercase header name. An empty secret rejects everything.
 pub fn authorize(r: &Remote, header: impl Fn(&str) -> Option<String>) -> bool {
-    if r.secret.is_empty() || !header(&r.secret_header).is_some_and(|h| same(h.as_bytes(), r.secret.as_bytes())) {
+    if !r.enabled || r.secret.is_empty() || !header(&r.secret_header).is_some_and(|h| same(h.as_bytes(), r.secret.as_bytes())) {
         return false;
     }
     r.allowed_users.is_empty() || header(&r.user_header).is_some_and(|u| r.allowed_users.iter().any(|a| a.eq_ignore_ascii_case(&u)))
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn secret_and_users() {
-        let mut r = Remote { secret: "s3".into(), ..Default::default() };
+        let mut r = Remote { enabled: true, secret: "s3".into(), ..Default::default() };
         let h = |m: &'static [(&'static str, &'static str)]| move |k: &str| m.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
         assert!(authorize(&r, h(&[("x-huddle-secret", "s3")])));
         assert!(!authorize(&r, h(&[("x-huddle-secret", "s4")])));
@@ -231,6 +231,8 @@ mod tests {
         assert!(!authorize(&r, h(&[("x-huddle-secret", "s3")])));
         assert!(authorize(&r, h(&[("x-huddle-secret", "s3"), ("x-auth-request-email", "ME@x.io")])));
         assert!(!authorize(&r, h(&[("x-huddle-secret", "s3"), ("x-auth-request-email", "other@x.io")])));
+        r.enabled = false;
+        assert!(!authorize(&r, h(&[("x-huddle-secret", "s3"), ("x-auth-request-email", "me@x.io")])));
     }
 
     #[test]
