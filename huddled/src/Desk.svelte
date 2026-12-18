@@ -251,7 +251,7 @@
     <div class="column">
       <Queued {s} {fail} />
       {#if v.reply}<Reply {s} {fail} multi focus={ui.reply === s.id} hint={s.pending ? "Request open above: sent when this turn ends" : s.state === "working" ? "Working: sent when this turn ends" : `Reply to ${nick(s.id)}…`} />
-      {:else}<p class="note">Not in tmux: answer this agent in its terminal.</p>{/if}
+      {:else}<p class="note">Not in tmux, iTerm or Terminal: answer this agent in its terminal.</p>{/if}
     </div>
   </div>
 </div>

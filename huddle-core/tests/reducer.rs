@@ -760,6 +760,19 @@ fn broadcast_reaches_tmux_sessions_at_their_prompt_only() {
 }
 
 #[test]
+fn a_session_in_iterm_takes_messages_until_it_moves_to_tmux() {
+    let mut v = vec![];
+    let ev = |pane: serde_json::Value| serde_json::json!({"session_id": "i", "event": "SessionStart", "cwd": "/d", "term_program": "iTerm.app", "ppid": 42, "tmux_pane": pane});
+    apply(&mut v, &ev(serde_json::Value::Null), 1);
+    assert_eq!(v[0].pane(), Some("iterm:42"));
+    assert!(v[0].takes_broadcast());
+    apply(&mut v, &serde_json::json!({"session_id": "i", "event": "UserPromptSubmit", "prompt": "go"}), 2);
+    assert!(v[0].can_queue());
+    apply(&mut v, &ev("%3".into()), 3);
+    assert_eq!((v[0].pane(), v[0].app_pane.as_deref()), (Some("%3"), None));
+}
+
+#[test]
 fn reply_only_when_session_is_not_busy() {
     let mut v = run(3); // mid-turn
     assert!(!v[0].can_reply());

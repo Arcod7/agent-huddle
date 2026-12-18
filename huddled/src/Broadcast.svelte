@@ -7,7 +7,7 @@
   let { sessions, fail }: { sessions: Session[]; fail: (e: unknown) => void } = $props();
   const plural = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
 
-  // Send to all: who takes it is the daemon's rule (takes_broadcast: in tmux, at its prompt); asked again on every sessions update.
+  // Send to all: who takes it is the daemon's rule (takes_broadcast: in tmux, iTerm or Terminal, at its prompt); asked again on every sessions update.
   let reach = $state({ to: 0, busy: 0 });
   $effect(() => {
     void sessions.length; // re-run on every sessions update (the array is replaced each time)
@@ -37,7 +37,7 @@
   <form class="item" onsubmit={(e) => (e.preventDefault(), typed.trim() && reach.to + reach.busy && send())}>
     <span class="head"><span class="name"><Icon name="user-group" size={14} /> Send to all</span><span class="val">{plural(reach.to)}{reach.busy ? ` · ${reach.busy} busy, sent later` : ""}</span></span>
     <div class="line">
-      <input bind:value={typed} placeholder="Message for every agent…" title="Typed into every session in tmux that is at its prompt. Busy ones (working, or a dialog open) get it when their turn ends." onkeydown={(e) => e.key === "ArrowUp" && !typed && ui.last && (e.preventDefault(), (typed = ui.last))} {@attach (el) => el.focus()} />
+      <input bind:value={typed} placeholder="Message for every agent…" title="Typed into every session in tmux, iTerm or Terminal that is at its prompt. Busy ones (working, or a dialog open) get it when their turn ends." onkeydown={(e) => e.key === "ArrowUp" && !typed && ui.last && (e.preventDefault(), (typed = ui.last))} {@attach (el) => el.focus()} />
       <button class="go" disabled={!typed.trim() || !(reach.to + reach.busy)}>Send</button>
     </div>
     {#if note}<span class="note" aria-live="polite">{note}</span>{/if}

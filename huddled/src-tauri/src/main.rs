@@ -629,7 +629,7 @@ async fn say(app: AppHandle, id: String, text: String) -> Result<bool, String> {
         if let Some(name) = &x.voice {
             return act::spawn_wait(&voice::agent_argv(name, false, Some(&text))?, 3000).map(|_| false);
         }
-        let pane = x.tmux_pane.as_deref().ok_or("not a tmux session or voice agent")?;
+        let pane = x.pane().ok_or("not in tmux, iTerm or Terminal, nor a voice agent")?;
         if !x.can_reply() {
             return Err("session is busy or waiting on a dialog: answer it or wait".into());
         }
@@ -657,8 +657,8 @@ async fn unqueue(app: AppHandle, id: String, index: usize, text: String, send: b
         let (pane, busy) = {
             let mut s = shared.lock().unwrap();
             let Some(x) = s.iter_mut().find(|x| x.id == id && x.queued.get(index) == Some(&text)) else { return Ok(()) };
-            if send && x.tmux_pane.is_none() {
-                return Err("not a tmux session".into());
+            if send && x.pane().is_none() {
+                return Err("not in tmux, iTerm or Terminal".into());
             }
             if send && x.pending.is_some() {
                 return Err("a request is open: answer it first".into());
@@ -666,7 +666,7 @@ async fn unqueue(app: AppHandle, id: String, index: usize, text: String, send: b
             let busy = !x.can_reply();
             x.queued.remove(index);
             x.queue_sent = send.then(now).or(x.queue_sent);
-            let pane = x.tmux_pane.clone().filter(|_| send);
+            let pane = x.pane().filter(|_| send).map(String::from);
             persist_and_emit(&app, &s);
             (pane, busy)
         };
@@ -695,7 +695,7 @@ fn flush_queues(app: &AppHandle) {
         let shared = app.state::<Shared>();
         let due: Vec<_> = {
             let mut s = shared.lock().unwrap();
-            let due: Vec<_> = s.iter_mut().filter_map(|x| Some((x.id.clone(), x.tmux_pane.clone()?, x.next_queued(now())?, !x.can_reply()))).collect();
+            let due: Vec<_> = s.iter_mut().filter_map(|x| Some((x.id.clone(), x.pane()?.to_string(), x.next_queued(now())?, !x.can_reply()))).collect();
             if !due.is_empty() {
                 persist_and_emit(&app, &s);
             }
@@ -935,7 +935,7 @@ fn set_model(app: &AppHandle, id: &str, model: Option<&str>, effort: Option<&str
 
 /// What a "send to all" reaches now: (session id, pane) of each one at its prompt, and the busy ones, which get it queued.
 fn reach(s: &[Session]) -> (Vec<(String, String)>, Vec<String>) {
-    let to: Vec<_> = s.iter().filter(|x| x.takes_broadcast()).filter_map(|x| Some((x.id.clone(), x.tmux_pane.clone()?))).collect();
+    let to: Vec<_> = s.iter().filter(|x| x.takes_broadcast()).filter_map(|x| Some((x.id.clone(), x.pane()?.to_string()))).collect();
     (to, s.iter().filter(|x| x.can_queue()).map(|x| x.id.clone()).collect())
 }
 

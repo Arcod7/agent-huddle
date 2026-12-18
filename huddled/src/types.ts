@@ -238,7 +238,12 @@ export interface Session {
   /** messages the daemon sends one by one, each at a turn's end */
   queued: string[];
   tmux_pane: string | null;
+  /** the iTerm or Terminal tab to type into when the session is not in tmux; missing from an older daemon */
+  app_pane?: string | null;
   term_program: string | null;
   /** "codex" for a Codex CLI session; null means Claude Code */
   agent: string | null;
 }
+
+/** We can type into its terminal. */
+export const typable = (s: Pick<Session, "tmux_pane" | "app_pane">): boolean => !!(s.tmux_pane || s.app_pane);

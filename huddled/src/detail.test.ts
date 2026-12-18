@@ -75,3 +75,8 @@ test("a bubble says a whole first sentence, or nothing", () => {
   assert.equal(sentence("v1.2 is out and works"), "v1.2 is out and works"); // a dot inside a word is no end
   assert.equal(sentence("x".repeat(200)), ""); // too long: not cut, left out
 });
+
+test("a session outside tmux takes a reply only when its iTerm tab is known", () => {
+  assert.equal(detailView(mk({ tmux_pane: null })).reply, false);
+  assert.equal(detailView(mk({ tmux_pane: null, app_pane: "iterm:42" })).reply, true);
+});

@@ -1,17 +1,17 @@
 <script lang="ts">
   import Reply from "./Reply.svelte";
-  import type { Session } from "./types";
+  import { typable, type Session } from "./types";
   import { ui } from "./ui.svelte";
   import { web } from "./transport";
   import { MediaQuery } from "svelte/reactivity";
-  // Any agent we can type into (tmux pane, or a voice agent's question), except while a dialog is pending: keys would land in it.
+  // Any agent we can type into (tmux pane, iTerm or Terminal tab, or a voice agent's question), except while a dialog is pending: keys would land in it.
   // On hover / `r` the field floats over the bottom of the card (its footer line): the card keeps its height, so nothing
   // below moves. A question card keeps its field open in the flow, as before.
   let { s, fail, hover }: { s: Session; fail: (e: unknown) => void; hover: boolean } = $props();
   let using = $state(false);
   // A touch screen fires pointerenter on tap: hover opens the field only with a real pointer (the widget, or the PWA on a computer).
   const mouse = new MediaQuery("hover: hover");
-  const can = $derived(!s.pending && (!!s.tmux_pane || (!!s.question && !!s.voice)));
+  const can = $derived(!s.pending && (typable(s) || (!!s.question && !!s.voice)));
   const show = $derived(can && (!!s.question || (hover && (!web || mouse.current)) || using || ui.reply === s.id));
   const hint = $derived(s.state === "working" ? "Working: sent when this turn ends" : "Reply… (↑ recalls your last message)");
 </script>

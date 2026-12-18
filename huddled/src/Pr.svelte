@@ -1,11 +1,11 @@
 <script lang="ts">
   import { ciWord } from "./detail";
   import { invoke } from "./transport";
-  import type { PrView, PrWatch, Session } from "./types";
+  import { typable, type PrView, type PrWatch, type Session } from "./types";
   import { ui } from "./ui.svelte";
   // One open PR of the agent: what merging it brings; hand the agent a CI failure, or the review comments you pick; or merge it. Everything here comes from GitHub: plain text, never HTML.
   let { s, w, v, fail }: { s: Session; w: PrWatch; v: PrView; fail?: (e: unknown) => void } = $props();
-  const can = $derived(!!s.tmux_pane && !s.voice); // we can type into it
+  const can = $derived(typable(s) && !s.voice); // we can type into it
   let busy = $state(false);
   let ticked = $state<string[]>([]);
   // A comment that changed has a new id: it has to be read and picked again.

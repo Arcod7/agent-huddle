@@ -30,7 +30,7 @@
   import Terminal from "./Terminal.svelte";
   import Reader from "./Reader.svelte";
   import Loose from "./Loose.svelte";
-  import type { LooseView, Session, Usage } from "./types";
+  import { typable, type LooseView, type Session, type Usage } from "./types";
   import { oldestNeed, settled } from "./mood";
   import { skip, syncQueue } from "./triage";
   import { ui } from "./ui.svelte";
@@ -235,7 +235,7 @@
       else if (q && /^[1-9]$/.test(k)) ui.ask = { seq: ui.ask.seq + 1, n: +k };
       else if (q && k === "Enter" && (!el.closest("button, summary, a") || el.closest(".irow"))) ui.ask = { seq: ui.ask.seq + 1, n: 0 };
       else if (k === "A" && cur?.pending?.rule) answer(cur.id, "always");
-      else if (k === "r" && cur?.tmux_pane && !cur.voice) ui.reply = cur.id; // the daemon queues it behind a request
+      else if (k === "r" && cur && typable(cur) && !cur.voice) ui.reply = cur.id; // the daemon queues it behind a request
       else if (k === "Enter" && el.closest("button, summary, a")) return;
       else return void agentKey(e);
       return void e.preventDefault();
@@ -250,7 +250,7 @@
       else if (k === "A" && s.pending?.rule) answer(s.id, "always");
       else if (q && /^[1-9]$/.test(k)) ui.ask = { seq: ui.ask.seq + 1, n: +k };
       else if (q && k === "Enter") ui.ask = { seq: ui.ask.seq + 1, n: 0 };
-      else if (k === "r" && !s.pending && s.tmux_pane) ui.reply = s.id;
+      else if (k === "r" && !s.pending && typable(s)) ui.reply = s.id;
       else if ((k === "a" || k === "d") && s.pending && !q) decide(k, s);
       else return;
       return void e.preventDefault();
@@ -274,7 +274,7 @@
     else if (k === "f") openTriage();
     else if (!s) return;
     else if (k === "t" && !web) invoke("jump", { id: s.id }).catch(fail);
-    else if (k === "r" && !s.pending && s.tmux_pane) ui.reply = s.id; // its Reply field (card or open detail) opens, focused
+    else if (k === "r" && !s.pending && typable(s)) ui.reply = s.id; // its Reply field (card or open detail) opens, focused
     else if (k === "m" && !web && canMic(ui.dictate, s)) invoke(s.voice ? "talk" : "dictate", { id: s.id, fresh: false }).catch(fail);
     else if (k === "x") { if (twice("x", s.id, "Press x again to close")) invoke("close_session", { id: s.id }).catch(fail); }
     else if ((k === "a" || k === "d") && s.pending && !s.pending.questions) decide(k, s);
@@ -299,7 +299,7 @@
     const el = box(window.devicePixelRatio) ?? box(1); // physical px, but some GTK builds report logical
     const s = sessions.find((x) => x.id === el?.dataset.drop);
     if (!s || !paths.length) return;
-    if (s.pending || !(s.tmux_pane || (s.question && s.voice))) return fail("This session can't take a reply now: drop the file in its terminal");
+    if (s.pending || !(typable(s) || (s.question && s.voice))) return fail("This session can't take a reply now: drop the file in its terminal");
     ui.drop = { id: s.id, paths };
     ui.reply = s.id;
   }

@@ -15,7 +15,7 @@
   import { hop, pop } from "./pop";
   import { nick } from "./names";
   import AgentTag from "./AgentTag.svelte";
-  import type { Session } from "./types";
+  import { typable, type Session } from "./types";
   import { hoverCard, ui } from "./ui.svelte";
   let { s, open, answer, flash, fail, selected = false, bye = false }: { s: Session; open: () => void; answer: (id: string, choice: string) => void; fail: (e: unknown) => void; flash?: string; selected?: boolean; bye?: boolean } = $props();
   const wide = $derived(ui.size !== "custom");
@@ -60,7 +60,7 @@
     {#if flash || !s.todo.length}<div class="sub" class:lime={!!need || (!!flash && flash !== "Denied")}>{flash ?? plain(s.subtitle)}</div>{/if}
     <Perm {s} {answer} />
     <Ask {s} {answer} />
-    {#if s.todo.length}{#key s.todo.join("\n")}<Todo {s} can={!s.pending && !!s.tmux_pane} {fail} />{/key}{/if}
+    {#if s.todo.length}{#key s.todo.join("\n")}<Todo {s} can={!s.pending && typable(s)} {fail} />{/key}{/if}
     <Queued {s} {fail} />
     <ReplySlot {s} {fail} {hover} />
     {#if s.total}

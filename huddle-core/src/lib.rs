@@ -6,6 +6,7 @@ pub mod demo;
 pub mod git;
 pub mod keys;
 pub mod launch;
+pub mod mac_terminal;
 pub mod macos;
 pub mod pr;
 pub mod remote;
@@ -301,6 +302,8 @@ pub struct Session {
     pub queue_sent: Option<u64>,
     pub tmux_pane: Option<String>,
     pub term_program: Option<String>,
+    #[serde(default)]
+    pub app_pane: Option<String>,
     pub ppid: Option<u64>,
     /// Agent tool behind the session, from the hook (`huddle-hook <Event> codex`); None means Claude Code.
     #[serde(default)]
@@ -679,16 +682,16 @@ impl Session {
         }
     }
 
-    /// Takes a "send to all" message now: in tmux and at its prompt. Never mid-turn: after a timeout or a "terminal" answer
+    /// Takes a "send to all" message now: in tmux, iTerm or Terminal and at its prompt. Never mid-turn: after a timeout or a "terminal" answer
     /// the card says Working while the terminal still shows the dialog, and the Enter we type would confirm it.
     pub fn takes_broadcast(&self) -> bool {
-        self.tmux_pane.is_some() && self.can_reply()
+        self.pane().is_some() && self.can_reply()
     }
 
-    /// A message for this session waits for the turn's end instead of being typed now: in tmux and busy.
+    /// A message for this session waits for the turn's end instead of being typed now: in tmux, iTerm or Terminal and busy.
     /// Not after an API error: no turn end will come.
     pub fn can_queue(&self) -> bool {
-        self.tmux_pane.is_some() && self.voice.is_none() && !self.can_reply() && !matches!(self.state, State::Error | State::Ended)
+        self.pane().is_some() && self.voice.is_none() && !self.can_reply() && !matches!(self.state, State::Error | State::Ended)
     }
 
     pub fn enqueue(&mut self, text: String) -> Result<(), String> {
@@ -701,7 +704,7 @@ impl Session {
 
     /// The turn is over and no dialog is known: at its prompt, or only background subagents still run.
     pub fn at_plain_prompt(&self) -> bool {
-        self.tmux_pane.is_some() && self.pending.is_none() && self.alert.as_ref().is_none_or(|a| a.kind == "waiting")
+        self.pane().is_some() && self.pending.is_none() && self.alert.as_ref().is_none_or(|a| a.kind == "waiting")
             && (self.can_reply() || self.stopped && self.state == State::Working)
     }
 
@@ -741,9 +744,13 @@ impl Session {
             todos: vec![], last_tool: None, subtitle: String::new(), output: vec![], progress_label: String::new(),
             done: 0, total: 0, state: State::Idle, question: None, todo: vec![], pending: None, alert: None, chips: vec![], mode: String::new(),
             denied: 0, fails: 0, fail_tool: String::new(), fail_run: 0, tests: None, pushed: false, files: vec![], subs: vec![], queue: vec![], queued: vec![], asked: false, queue_sent: None, stopped: false, running: None, steps: vec![],
-            compacting: false, ctx_pct: None, model: None, effort: None, ctx_exact_at: None, ctx_window: None, branch: None, worktree: false, repo: None, pr_url: None, exchanges: vec![], issue: None, pr: None, pr_watch: pr::Watch::default(), pr_more: vec![], reply: None, voice: None, bg_id: None, transcript: None, tmux_pane: None, term_program: None, ppid: None, agent: None,
+            compacting: false, ctx_pct: None, model: None, effort: None, ctx_exact_at: None, ctx_window: None, branch: None, worktree: false, repo: None, pr_url: None, exchanges: vec![], issue: None, pr: None, pr_watch: pr::Watch::default(), pr_more: vec![], reply: None, voice: None, bg_id: None, transcript: None, tmux_pane: None, term_program: None, app_pane: None, ppid: None, agent: None,
             updated_at: now, ended_at: None,
         }
+    }
+
+    pub fn pane(&self) -> Option<&str> {
+        self.tmux_pane.as_deref().or(self.app_pane.as_deref())
     }
 
     fn derive(&mut self, now: u64) {
@@ -959,6 +966,7 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
     x.term_program = s(ev, "term_program").map(Into::into).or(x.term_program.take());
     x.ppid = ev.get("ppid").and_then(Value::as_u64).or(x.ppid);
     x.agent = s(ev, "agent").map(Into::into).or(x.agent.take());
+    x.app_pane = mac_terminal::pane(x);
     x.mode = s(ev, "permission_mode").map_or(std::mem::take(&mut x.mode), Into::into);
     let sub = ev.get("agent_id").is_some(); // subagent events must not flip the parent's state
     // Subagents keyed by agent_id, so duplicate events cannot drift the count. Any event carrying an id means it runs.

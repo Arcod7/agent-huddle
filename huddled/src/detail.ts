@@ -1,4 +1,4 @@
-import type { PrView, Session, Step, Sub } from "./types";
+import { typable, type PrView, type Session, type Step, type Sub } from "./types.ts";
 
 export const SUBS_SHOWN = 6; // mini mascots under the bubble before a "+N" chip
 
@@ -13,8 +13,8 @@ export type DetailView = {
 export function detailView(s: Session): DetailView {
   const voice = !!s.voice;
   const said = s.exchanges.at(-1)?.reply ?? null;
-  // Reply: always there in tmux; the daemon queues it while the agent works or a dialog is open. Ended never gets it.
-  const reply = !s.voice && !!s.tmux_pane && s.state !== "ended";
+  // Reply: always there in tmux, iTerm or Terminal; the daemon queues it while the agent works or a dialog is open. Ended never gets it.
+  const reply = !s.voice && typable(s) && s.state !== "ended";
   if (s.state === "waiting") return { bubble: "request", context: said ?? s.subtitle, text: "", reply, voice };
   if (s.state === "working" || !said) return { bubble: "step", context: null, text: s.subtitle, reply, voice };
   return { bubble: "reply", context: s.subtitle, text: said, reply, voice };
