@@ -514,7 +514,7 @@ fn finished_subagents_drop_after_ten_minutes_on_tick() {
 #[test]
 fn placeholder_replaced_by_first_event_from_its_pane() {
     let mut v = vec![];
-    add_placeholder(&mut v, "proj", "/tmp/proj", "%7", 100);
+    add_placeholder(&mut v, "proj", "/tmp/proj", "%7", None, 100);
     assert_eq!((v[0].id.as_str(), v[0].dir.as_str(), v[0].need().is_some()), ("new:proj", "proj", true));
     assert!(v[0].subtitle.contains("trust"));
     assert_eq!(v[0].pending.as_ref().map(|p| (p.tool.as_str(), p.detail.as_str())), Some(("Trust folder", "/tmp/proj")));
@@ -523,7 +523,7 @@ fn placeholder_replaced_by_first_event_from_its_pane() {
     assert_eq!(v.len(), 2); // other pane: placeholder stays
     apply(&mut v, &ev("%7"), 120);
     assert_eq!(v.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["real"]);
-    add_placeholder(&mut v, "old", "/tmp/old", "%9", 100);
+    add_placeholder(&mut v, "old", "/tmp/old", "%9", None, 100);
     prune(&mut v, 100 + PLACEHOLDER_SECS + 1);
     assert!(v.iter().all(|x| x.id == "real"));
 }
@@ -942,4 +942,53 @@ fn a_new_session_greets_until_its_first_message() {
     assert_eq!(v[0].subtitle, hello, "the same line for the same session");
     apply(&mut v, &ev_s("n", "UserPromptSubmit", serde_json::json!({"prompt": "go"})), 3);
     assert_ne!(v[0].subtitle, hello);
+}
+
+/// Real Codex 0.179 session (scrubbed): allowed and denied PermissionRequest, then a turn stopped with Esc.
+fn codex_run(n: usize) -> Vec<Session> {
+    let mut v = vec![];
+    for (i, l) in include_str!("../../tests/fixtures/codex.ndjson").lines().take(n).enumerate() {
+        apply(&mut v, &serde_json::from_str(l).unwrap(), 1000 + i as u64);
+    }
+    v
+}
+
+#[test]
+fn codex_session_is_tagged_and_follows_hooks() {
+    let v = codex_run(2);
+    assert_eq!((v.len(), v[0].agent.as_deref(), v[0].state.clone()), (1, Some("codex"), State::Working));
+    assert_eq!((v[0].tmux_pane.as_deref(), v[0].ppid), (Some("%3"), Some(4242)));
+    let v = codex_run(4);
+    let p = v[0].pending.as_ref().unwrap();
+    assert_eq!((p.tool.as_str(), p.detail.as_str(), v[0].state.clone()), ("Bash", "touch allowed.txt", State::Waiting));
+    assert!(codex_run(5)[0].pending.is_none());
+    assert_eq!(codex_run(8)[0].state, State::Done);
+    assert_eq!(codex_run(10)[0].state, State::Working);
+    // Esc in the Codex TUI fires Interrupt, not Stop
+    assert_eq!(codex_run(11)[0].state, State::Done);
+}
+
+#[test]
+fn codex_placeholder_asks_trust_too() {
+    let mut v = vec![];
+    add_placeholder(&mut v, "proj", "/tmp/proj", "%7", Some("codex"), 100);
+    assert_eq!((v[0].agent.as_deref(), v[0].pending.as_ref().map(|p| p.tool.as_str())), (Some("codex"), Some("Trust folder")));
+    // answered: no "trust this folder?" left while Codex waits for its first prompt
+    clear_pending(&mut v, "new:proj");
+    assert!(v[0].alert.is_none() && v[0].state == State::Idle && v[0].chips.iter().all(|c| c.family != "need"));
+}
+
+#[test]
+fn codex_tail_sets_codex_limits_only() {
+    let mut u = Usage::default();
+    let tail = r#"cut line {"
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":40.0,"window_minutes":300,"resets_at":100}}}}
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":3.0,"window_minutes":300,"resets_at":5000},"secondary":{"used_percent":1.0,"window_minutes":10080,"resets_at":9000}}}}
+{"type":"response_item","payload":{"type":"message"}}"#;
+    apply_codex_tail(&mut u, tail, 7);
+    let (h, w) = (u.codex_five_hour.unwrap(), u.codex_seven_day.unwrap());
+    assert_eq!((h.pct, h.resets_at, h.at, w.pct, w.resets_at), (3.0, 5000, 7, 1.0, 9000));
+    assert!(u.five_hour.is_none() && u.seven_day.is_none());
+    apply_codex_tail(&mut u, "no token_count here", 8);
+    assert_eq!(u.codex_five_hour.unwrap().at, 7);
 }

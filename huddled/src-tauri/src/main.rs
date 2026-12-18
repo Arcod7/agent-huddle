@@ -8,7 +8,7 @@ use huddle_core::pr;
 use huddle_core::story::{self, Stories};
 use huddle_core::summarize::{self, Cache};
 use huddle_core::voice::{self, agents_path, Voices};
-use huddle_core::{push_recent, write_atomic, add_placeholder, apply, apply_statusline, Usage, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_refs, set_usage, tail_effort, tail_usage, tail_version, newer_than_checked, tick, Session, State};
+use huddle_core::{push_recent, write_atomic, add_placeholder, apply, apply_codex_tail, apply_statusline, Usage, PLACEHOLDER, clear_pending, end_session, holds, prune, set_git, set_refs, set_usage, tail_codex_model, tail_effort, tail_usage, tail_version, newer_than_checked, tick, Session, State};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -450,7 +450,7 @@ fn reply_to(app: &AppHandle, id: &str, choice: &str) {
 }
 
 /// A launcher placeholder's trust dialog: type the answer into its pane, only if the dialog is on screen.
-/// Denied: claude exits, so the card goes.
+/// Denied: the agent exits, so the card goes.
 fn trust_reply(app: &AppHandle, shared: &Shared, id: &str, choice: &str) {
     let pane = shared.lock().unwrap().iter().find(|x| x.id == id).and_then(|x| x.tmux_pane.clone());
     let keys = pane.as_deref().and_then(|p| launch::trust_keys(&act::tmux(&["capture-pane", "-p", "-t", p]).ok()?, choice).map(|k| (p, k)));
@@ -907,18 +907,30 @@ fn hide_loose(repo: String, item: Option<git::Loose>) {
 
 /// Model or effort of one session at its prompt (Reply's rule), from the web page. Waits for the result, a few seconds at most.
 fn set_model(app: &AppHandle, id: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
-    let cmd = huddle_core::switch::command(model, effort)?;
     let x = find(app, id)?;
+    let codex = x.agent.as_deref() == Some("codex");
+    let cmd = if codex { String::new() } else { huddle_core::switch::command(model, effort)? };
     gate(app)?;
     let pane = x.tmux_pane.as_deref().filter(|_| x.voice.is_none()).ok_or("not a tmux session")?;
     if !x.can_reply() {
         return Err("session is busy or waiting on a dialog: answer it or wait".into());
     }
-    let now = huddle_core::switch::switch(pane, &cmd)?;
+    // Codex picks model and effort together: the one not changing is the session's current one.
+    let now = if codex {
+        let slug = model.or(x.model.as_deref()).ok_or("model unknown until the first turn ends")?;
+        let name = huddle_core::switch::codex_models().into_iter().find(|m| m.slug == slug).ok_or("unknown model")?.name;
+        let (m, e) = huddle_core::switch::codex_switch(pane, &name, effort.or(x.effort.as_deref()).unwrap_or("medium"))?;
+        (Some(m), Some(e))
+    } else {
+        (None, huddle_core::switch::switch(pane, &cmd)?)
+    };
     let shared = app.state::<Shared>();
     let mut s = shared.lock().unwrap();
     if let Some(x) = s.iter_mut().find(|x| x.id == id) {
-        x.effort = now;
+        if codex {
+            x.model = now.0;
+        }
+        x.effort = now.1;
     }
     persist_and_emit(app, &s);
     Ok(())
@@ -1120,12 +1132,12 @@ fn home_dir() -> String {
 }
 
 #[tauri::command]
-fn new_session(app: AppHandle, sh: tauri::State<Shared>, dir: String, model: String, prompt: String, resume: Option<String>) -> Result<String, String> {
+fn new_session(app: AppHandle, sh: tauri::State<Shared>, dir: String, model: String, prompt: String, resume: Option<String>, agent: Option<String>) -> Result<String, String> {
     let dir = start_dir(&dir, resume.as_deref());
-    let name = launch::launch(&dir, model.trim(), prompt.trim(), resume.as_deref())?;
+    let name = launch::launch(agent.as_deref().unwrap_or("claude"), &dir, model.trim(), prompt.trim(), resume.as_deref())?;
     if let Ok(pane) = act::tmux(&["display-message", "-p", "-t", &format!("={name}:"), "#{pane_id}"]) {
         let mut s = sh.lock().unwrap();
-        add_placeholder(&mut s, &name, &launch::expand(&dir), &pane, now());
+        add_placeholder(&mut s, &name, &launch::expand(&dir), &pane, agent.as_deref(), now());
         persist_and_emit(&app, &s);
     }
     let f = launched_file();
@@ -1142,18 +1154,18 @@ fn close_session(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waitin
     if let Some(n) = x.voice.as_deref().filter(|n| !n.starts_with('-')) {
         act::run(Command::new("whisrs").args(["agent", n, "--stop"]))?;
     } else if let Some(p) = &x.tmux_pane {
-        // Stop claude only. A widget-launched pane runs claude itself (no shell), so its session dies with it: send the
+        // Stop the agent only. A widget-launched pane runs the agent itself (no shell), so its session dies with it: send the
         // terminal watching that session to another one instead of letting tmux detach it (which closes the terminal).
         let _ = act::tmux(&["set-option", "-t", p, "detach-on-destroy", "off"]);
-        let pid = x.ppid.and_then(|q| act::claude_pid(q, act::parent_of, act::proc_comm));
+        let pid = x.ppid.and_then(|q| act::agent_pid(q, act::parent_of, act::proc_comm));
         let wp = act::tmux(&["display-message", "-p", "-t", p, "#{session_windows} #{window_panes}"]).unwrap_or_default();
         match act::close_how(pid, &wp) {
             act::CloseHow::Pid(pid) => { act::run(Command::new("kill").args(["-TERM", &pid.to_string()]))?; }
             act::CloseHow::KillPane => { act::tmux(&["kill-pane", "-t", p])?; }
-            act::CloseHow::Refuse => return Err("can't find claude process (killing the last pane would end the tmux session)".into()),
+            act::CloseHow::Refuse => return Err("can't find the agent process (killing the last pane would end the tmux session)".into()),
         }
     } else {
-        let pid = x.ppid.and_then(|p| act::claude_pid(p, act::parent_of, act::proc_comm)).ok_or("can't find claude process")?;
+        let pid = x.ppid.and_then(|p| act::agent_pid(p, act::parent_of, act::proc_comm)).ok_or("can't find the agent process")?;
         act::run(Command::new("kill").args(["-TERM", &pid.to_string()]))?;
     }
     drop_waiting(&w, &id).map(release);
@@ -1217,6 +1229,15 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voi
                 // Disk reads happen before taking the lock. Subagent events (agent_id) carry the parent's session_id: skip them.
                 let main_turn = ev.get("agent_id").is_none();
                 let tail = (main_turn && name == "Stop").then(|| ev["transcript_path"].as_str().and_then(|p| act::read_tail(p, 65536))).flatten();
+                if let (Some(t), true) = (tail.as_deref(), ev["agent"] == "codex") {
+                    let state = app.state::<UsageState>();
+                    let mut u = state.lock().unwrap();
+                    let ub = *u;
+                    apply_codex_tail(&mut u, t, now());
+                    if *u != ub {
+                        let _ = app.emit("usage", *u);
+                    }
+                }
                 let usage = tail.as_deref().and_then(tail_usage);
                 let effort = tail.as_deref().map(tail_effort);
                 if let Some(v) = tail.as_deref().and_then(tail_version) {
@@ -1241,6 +1262,9 @@ fn serve(app: AppHandle, shared: Shared, waiting: Waiting, voices: Arc<Mutex<Voi
                 }
                 if let (Some(e), Some(x)) = (effort, s.iter_mut().find(|x| x.id == sid)) {
                     x.effort = e;
+                }
+                if let (Some((m, e)), Some(x)) = (tail.as_deref().filter(|_| ev["agent"] == "codex").and_then(tail_codex_model), s.iter_mut().find(|x| x.id == sid)) {
+                    (x.model, x.effort) = (Some(m), e);
                 }
                 if let Some(g) = git {
                     let branch = g.clone().map(|g| g.0);

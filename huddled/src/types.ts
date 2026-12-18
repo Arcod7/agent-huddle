@@ -102,6 +102,9 @@ export interface Limit {
 export interface Usage {
   five_hour: Limit | null;
   seven_day: Limit | null;
+  /** Codex CLI's windows; null until a Codex turn ended. */
+  codex_five_hour?: Limit | null;
+  codex_seven_day?: Limit | null;
 }
 /** One tool call of the current turn. `ok` is null while it runs. */
 export interface Step {
@@ -236,4 +239,6 @@ export interface Session {
   queued: string[];
   tmux_pane: string | null;
   term_program: string | null;
+  /** "codex" for a Codex CLI session; null means Claude Code */
+  agent: string | null;
 }

@@ -244,6 +244,7 @@ fn blocking(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "get_sessions" => ok(get_sessions(app.state())),
         "slash_commands" => ok(slash_commands(app.clone(), arg(a, "id")?)?),
         "get_usage" => ok(get_usage(app.state())),
+        "codex_models" => ok(huddle_core::switch::codex_models()),
         "story" => ok(story(app.state(), app.state(), arg(a, "id")?, arg(a, "since")?)),
         "get_theme" => ok(get_theme(app.clone())),
         "get_recent" => ok(get_recent(app.state())),
@@ -268,7 +269,7 @@ fn blocking(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "new_session" => {
             let (dir, resume): (String, Option<String>) = (arg(a, "dir")?, arg(a, "resume")?);
             remote::in_root(root.as_deref(), &start_dir(&dir, resume.as_deref()))?; // after resume swaps the dir
-            ok(new_session(app.clone(), app.state(), dir, arg(a, "model")?, arg(a, "prompt")?, resume)?)
+            ok(new_session(app.clone(), app.state(), dir, arg(a, "model")?, arg(a, "prompt")?, resume, arg(a, "agent")?)?)
         }
         "set_model" => ok(set_model(app, &arg::<String>(a, "id")?, arg::<Option<String>>(a, "model")?.as_deref(), arg::<Option<String>>(a, "effort")?.as_deref())?),
         "send_ci" => ok(send_ci(app.clone(), arg(a, "id")?, arg(a, "url")?)?),

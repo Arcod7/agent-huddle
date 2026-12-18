@@ -12,7 +12,7 @@ pub mod story;
 pub mod summarize;
 pub mod switch;
 pub mod usage;
-pub use usage::{apply_statusline, Limit, Usage};
+pub use usage::{apply_codex_tail, apply_statusline, Limit, Usage};
 pub mod voice;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -301,6 +301,9 @@ pub struct Session {
     pub tmux_pane: Option<String>,
     pub term_program: Option<String>,
     pub ppid: Option<u64>,
+    /// Agent tool behind the session, from the hook (`huddle-hook <Event> codex`); None means Claude Code.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub updated_at: u64,
     pub ended_at: Option<u64>,
 }
@@ -392,6 +395,7 @@ fn tool_subtitle(name: &str, input: &Value) -> String {
         "WebFetch" | "WebSearch" => "Browsing the web".into(),
         "Task" | "Agent" => "Running a subagent".into(),
         "TodoWrite" => "Planning".into(),
+        "apply_patch" => "Editing files".into(), // Codex
         n => format!("Using {n}"),
     }
 }
@@ -503,7 +507,7 @@ fn has_any(cmd: &str, list: &[&str]) -> bool {
 
 fn tool_kind(tool: &str) -> &str {
     match tool {
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "Edit",
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => "Edit",
         "WebFetch" | "WebSearch" => "Web",
         t if t.starts_with("mcp__") => "MCP",
         t => t,
@@ -550,6 +554,12 @@ pub fn tail_usage(tail: &str) -> Option<(String, u64)> {
 pub fn tail_effort(tail: &str) -> Option<String> {
     let v = tail.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "assistant")?;
     v["effort"].as_str().map(Into::into)
+}
+
+/// Model slug and effort of the last turn in a Codex rollout tail (its `turn_context` line).
+pub fn tail_codex_model(tail: &str) -> Option<(String, Option<String>)> {
+    let v = tail.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["type"] == "turn_context")?;
+    Some((v["payload"]["model"].as_str()?.into(), v["payload"]["effort"].as_str().map(Into::into)))
 }
 
 /// Newest Claude Code version the hook payloads were checked on. Moves together with the "checked on" lines in docs/HOW-IT-WORKS.md.
@@ -730,7 +740,7 @@ impl Session {
             todos: vec![], last_tool: None, subtitle: String::new(), output: vec![], progress_label: String::new(),
             done: 0, total: 0, state: State::Idle, question: None, todo: vec![], pending: None, alert: None, chips: vec![], mode: String::new(),
             denied: 0, fails: 0, fail_tool: String::new(), fail_run: 0, tests: None, pushed: false, files: vec![], subs: vec![], queue: vec![], queued: vec![], asked: false, queue_sent: None, stopped: false, running: None, steps: vec![],
-            compacting: false, ctx_pct: None, model: None, effort: None, ctx_exact_at: None, ctx_window: None, branch: None, worktree: false, repo: None, pr_url: None, exchanges: vec![], issue: None, pr: None, pr_watch: pr::Watch::default(), pr_more: vec![], reply: None, voice: None, bg_id: None, transcript: None, tmux_pane: None, term_program: None, ppid: None,
+            compacting: false, ctx_pct: None, model: None, effort: None, ctx_exact_at: None, ctx_window: None, branch: None, worktree: false, repo: None, pr_url: None, exchanges: vec![], issue: None, pr: None, pr_watch: pr::Watch::default(), pr_more: vec![], reply: None, voice: None, bg_id: None, transcript: None, tmux_pane: None, term_program: None, ppid: None, agent: None,
             updated_at: now, ended_at: None,
         }
     }
@@ -901,7 +911,8 @@ pub const PLACEHOLDER: &str = "new:";
 pub const PLACEHOLDER_SECS: u64 = 600;
 
 /// Add the placeholder card for tmux session `name`; the first real event from `pane` replaces it.
-pub fn add_placeholder(sessions: &mut Vec<Session>, name: &str, dir: &str, pane: &str, now: u64) {
+/// `agent` tags the card (Some("codex")); Codex asks to trust a folder too, `launch::trust_keys` knows both dialogs.
+pub fn add_placeholder(sessions: &mut Vec<Session>, name: &str, dir: &str, pane: &str, agent: Option<&str>, now: u64) {
     let id = format!("{PLACEHOLDER}{name}");
     sessions.retain(|x| x.id != id);
     let mut x = Session::new(&id, now);
@@ -910,6 +921,7 @@ pub fn add_placeholder(sessions: &mut Vec<Session>, name: &str, dir: &str, pane:
     // Answerable from the widget and the PWA: no hook runs before trust, so the daemon types the answer into the pane.
     // Not kept across a daemon restart (pending never is): the alert above remains.
     x.pending = Some(Pending { tool: "Trust folder".into(), detail: dir.into(), questions: None, kind: "perm".into(), plan: None, rule: None, desc: None });
+    x.agent = agent.filter(|a| *a == "codex").map(Into::into);
     x.derive(now);
     sessions.push(x);
 }
@@ -945,6 +957,7 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
     x.tmux_pane = s(ev, "tmux_pane").map(Into::into).or(x.tmux_pane.take());
     x.term_program = s(ev, "term_program").map(Into::into).or(x.term_program.take());
     x.ppid = ev.get("ppid").and_then(Value::as_u64).or(x.ppid);
+    x.agent = s(ev, "agent").map(Into::into).or(x.agent.take());
     x.mode = s(ev, "permission_mode").map_or(std::mem::take(&mut x.mode), Into::into);
     let sub = ev.get("agent_id").is_some(); // subagent events must not flip the parent's state
     // Subagents keyed by agent_id, so duplicate events cannot drift the count. Any event carrying an id means it runs.
@@ -1130,7 +1143,8 @@ pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
                 _ => {}
             }
         }
-        "Stop" => {
+        // Codex fires Interrupt (no reply) when the user stops a turn.
+        "Stop" | "Interrupt" => {
             x.state = State::Done;
             x.prs_mut().for_each(|w| w.next = Some(0));
             let msg = s(ev, "last_assistant_message");
@@ -1170,6 +1184,10 @@ pub fn clear_pending(sessions: &mut [Session], id: &str) {
     if let Some(x) = sessions.iter_mut().find(|x| x.id == id && x.pending.is_some()) {
         x.pending = None;
         x.state = State::Working;
+        if x.id.starts_with(PLACEHOLDER) {
+            // Trust answered. Codex sends its first hook only at the first prompt, so until then the card waits on the user.
+            (x.alert, x.state) = (None, State::Idle);
+        }
         x.derive(x.updated_at);
     }
 }
