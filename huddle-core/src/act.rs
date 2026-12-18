@@ -1,5 +1,5 @@
 //! Jump / close helpers: pid walks, tmux and KWin command building. Process spawning stays in huddled.
-use crate::{macos, Ref, Session};
+use crate::{macos, private, Ref, Session};
 use std::process::Command;
 use std::{env, fs};
 
@@ -9,8 +9,19 @@ pub fn stat_ppid(stat: &str) -> Option<u64> {
 }
 
 pub fn parent_of(pid: u64) -> Option<u64> {
+    #[cfg(windows)]
+    return crate::windows::parent_of(pid);
+    #[cfg(unix)]
     let p = if cfg!(target_os = "macos") { macos::parent_of(pid) } else { stat_ppid(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?) };
+    #[cfg(unix)]
     p.filter(|&p| p > 1)
+}
+
+pub fn own_parent() -> Option<u64> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id().into());
+    #[cfg(windows)]
+    parent_of(std::process::id().into())
 }
 
 /// `start` and its ancestors, nearest first.
@@ -29,9 +40,13 @@ pub fn agent_pid(ppid: u64, parent: impl Fn(u64) -> Option<u64>, comm: impl Fn(u
 }
 
 pub fn proc_comm(pid: u64) -> Option<String> {
+    #[cfg(windows)]
+    return crate::windows::proc_comm(pid);
+    #[cfg(unix)]
     if cfg!(target_os = "macos") {
         return macos::proc_comm(pid);
     }
+    #[cfg(unix)]
     fs::read_to_string(format!("/proc/{pid}/comm")).ok()
 }
 
@@ -114,7 +129,7 @@ fn gh_run(c: &mut Command, secs: u64) -> Option<(bool, String, String)> {
             String::from_utf8_lossy(&b).into()
         })
     }
-    let mut c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut c = quiet(c).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let (out, err) = (drain(c.stdout.take()?), drain(c.stderr.take()?));
     // shortcut: poll try_wait every 20 ms; this runs off the event thread, a few times a minute at most.
     for _ in 0..secs * 50 {
@@ -153,12 +168,24 @@ pub fn gh_merge(path: &str, url: &str, sha: &str) -> (Option<crate::pr::View>, R
     (Some(v), done)
 }
 
+pub fn quiet(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    crate::windows::quiet(c);
+    c
+}
+
+fn runs(p: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    return p.metadata().is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+    #[cfg(windows)]
+    p.is_file()
+}
+
 /// Executable `name` in the `path` dirs (or `name` itself when it holds a '/').
 pub fn which(path: &str, name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let direct = name.contains('/').then(|| std::path::PathBuf::from(name));
-    let mut cands = direct.into_iter().chain(path.split(':').filter(|_| !name.contains('/')).map(|d| std::path::Path::new(d).join(name)));
-    cands.find(|g| g.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    let mut cands = direct.into_iter().chain(env::split_paths(path).filter(|_| !name.contains('/')).map(|d| d.join(format!("{name}{}", env::consts::EXE_SUFFIX))));
+    cands.find(|g| runs(g))
 }
 
 /// (issue, pr) for the branch checked out in `cwd`, asking GitHub through `gh` found in the `path` dirs. No gh: (None, None).
@@ -195,7 +222,7 @@ pub fn read_head(path: &std::path::Path, n: u64) -> Option<String> {
 pub fn spawn_wait(argv: &[String], wait_ms: u64) -> Result<(), String> {
     use std::process::Stdio;
     let (prog, args) = argv.split_first().ok_or("no command")?;
-    let mut c = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{prog}: {e}"))?;
+    let mut c = quiet(&mut Command::new(prog)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{prog}: {e}"))?;
     for _ in 0..wait_ms / 20 {
         if let Some(st) = c.try_wait().map_err(|e| e.to_string())? {
             let mut err = String::new();
@@ -217,7 +244,7 @@ pub fn spawn_wait(argv: &[String], wait_ms: u64) -> Result<(), String> {
 }
 
 pub fn run(cmd: &mut Command) -> Result<String, String> {
-    let o = cmd.output().map_err(|e| e.to_string())?;
+    let o = quiet(cmd).output().map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().into())
     } else {
@@ -241,7 +268,7 @@ fn run_script(name: &str, js: &str) -> Result<(), String> {
 /// Follow `game_mode` with the installed KWin script that minimizes the widget over fullscreen windows.
 /// `/KWin reconfigure` does not unload a script: unloadScript does, Scripting.start loads the enabled ones.
 pub fn kwin_gamemode(on: bool) {
-    let home = env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", env::var("HOME").unwrap_or_default()));
+    let home = env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", crate::config::home()));
     if !std::path::Path::new(&home).join("kwin/scripts/agent-huddle-gamemode").is_dir() {
         return; // not KDE, or uninstalled: never enable what is not there
     }
@@ -275,7 +302,7 @@ pub fn parse_game(journal: &str, nonce: &str) -> Option<(bool, String)> {
 /// prints a nonce-tagged line and we read it back from the user journal (a few retries: journald lags a little).
 /// Any failure reads as "no game": a missed silence beats a lost notification.
 pub fn fullscreen_active() -> Option<(bool, String)> {
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "linux") {
         return None;
     }
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -321,6 +348,12 @@ impl Game {
         let catch = std::mem::take(&mut self.missed) && needs > 0;
         (false, catch.then_some(needs))
     }
+}
+
+pub fn stop(pid: u64) -> Result<(), String> {
+    let pid = pid.to_string();
+    let argv: &[&str] = if cfg!(windows) { &["taskkill", "/T", "/F", "/PID", &pid] } else { &["kill", "-TERM", &pid] };
+    run(Command::new(argv[0]).args(&argv[1..])).map(drop)
 }
 
 pub fn tmux(args: &[&str]) -> Result<String, String> {
@@ -369,7 +402,19 @@ pub fn open_terminal(target: &str) -> Result<(), String> {
 /// A new Konsole on a fresh tmux session in `cwd`, with `cmd` typed at the prompt; `go` also presses Enter, else the user reads it first.
 /// The session dies with its window: `destroy-unattached` is set only once Konsole's client is attached (before, it would kill it at once).
 /// Every tmux call names its target: an untargeted one would hit the session tmux thinks is current.
+#[cfg_attr(windows, allow(unused_variables))]
 pub fn open_shell(cwd: &str, cmd: Option<&str>, go: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    return match cmd {
+        None => crate::windows::console(cwd, &["powershell", "-NoLogo"]),
+        Some(_) => Err("typing a command needs tmux, which Windows does not have: copy it instead".into()),
+    };
+    #[cfg(unix)]
+    open_tmux_shell(cwd, cmd, go)
+}
+
+#[cfg(unix)]
+fn open_tmux_shell(cwd: &str, cmd: Option<&str>, go: bool) -> Result<(), String> {
     let cmd = cmd.map(clean_reply).transpose()?;
     if cmd.as_ref().is_some_and(|c| c.contains('\n')) {
         return Err("a command must be one line".into());
@@ -471,11 +516,10 @@ pub fn save_paste(dir: &std::path::Path, bytes: &[u8], mime: &str) -> Result<std
     if bytes.is_empty() || bytes.len() > PASTE_MAX {
         return Err(format!("image is empty or over {} MB", PASTE_MAX >> 20));
     }
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())?;
+    private::dir(dir).map_err(|e| e.to_string())?;
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let path = dir.join(format!("paste-{}-{:09}.{ext}", t.as_secs(), t.subsec_nanos()));
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+    let mut f = private::create_new(&path, false).map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut f, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -493,12 +537,11 @@ pub fn save_upload(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<st
     let base = name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect::<String>();
     let base = base.trim().trim_start_matches('.');
     let base = if base.is_empty() { "file" } else { base };
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let sub = dir.join(format!("{}-{:09}", t.as_secs(), t.subsec_nanos()));
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&sub).map_err(|e| e.to_string())?;
+    private::dir(&sub).map_err(|e| e.to_string())?;
     let path = sub.join(base);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+    let mut f = private::create_new(&path, false).map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut f, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -610,6 +653,7 @@ mod tests {
         assert!(parse_gh_pr_view("not json").is_none() && parse_gh_pr_view("{}").is_none());
     }
 
+    #[cfg(unix)]
     /// A `gh` that runs `script`, alone in its folder; the PATH to give.
     fn fake_gh(name: &str, script: &str) -> String {
         let d = std::env::temp_dir().join(format!("huddle-gh-{name}-{}", std::process::id()));
@@ -620,6 +664,7 @@ mod tests {
         d.to_string_lossy().into()
     }
 
+    #[cfg(unix)]
     #[test]
     fn gh_prs_reads_the_answer_even_when_gh_exits_1_and_survives_a_big_one() {
         let urls = ["https://github.com/o/r/pull/1".to_string()];
@@ -630,6 +675,7 @@ mod tests {
         assert_eq!(gh_prs("", &urls), None);
     }
 
+    #[cfg(unix)]
     /// A `gh` that logs its merges, whose PR has head `sha`, and fails the merge with `refuse`.
     fn merging_gh(name: &str, sha: &str, refuse: &str) -> (String, std::path::PathBuf) {
         let log = env::temp_dir().join(format!("huddle-gh-{name}-{}.log", std::process::id()));
@@ -640,6 +686,7 @@ mod tests {
         (fake_gh(name, &format!("if [ \"$1\" = api ]; then echo '{answer}'; exit 0; fi\necho \"$@\" >> '{}'\n{end}", log.display())), log)
     }
 
+    #[cfg(unix)]
     #[test]
     fn merge_runs_gh_once_on_the_commit_shown() {
         let (url, sha) = ("https://github.com/o/r/pull/1", "abcdef1234");
@@ -649,6 +696,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&log).unwrap(), format!("pr merge {url} --squash --match-head-commit {sha}\n"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn merge_is_refused_for_another_commit_by_github_or_without_gh() {
         let url = "https://github.com/o/r/pull/1";
@@ -712,6 +760,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn lookup_runs_gh_from_path_and_reaps() {
         let d = fake_gh("view", r#"case "$2" in view) case "$1" in pr) echo '{"number":5,"url":"u","title":"P","state":"OPEN"}';; *) echo '{"number":'$3',"url":"i","title":"I","state":"OPEN"}';; esac;; esac"#);
@@ -794,6 +843,7 @@ mod tests {
         let _ = fs::remove_dir_all(d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn spawn_wait_reports_failure_and_reaps() {
         let sh = |c: &str| vec!["sh".to_string(), "-c".into(), c.into()];
@@ -804,6 +854,7 @@ mod tests {
         assert!(spawn_wait(&["/nonexistent/x".to_string()], 60).is_err() && spawn_wait(&[], 60).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn which_finds_executables() {
         assert!(which("/usr/bin:/bin", "sh").is_some());
@@ -812,6 +863,7 @@ mod tests {
         assert!(which("/usr/bin:/bin", "/bin/sh/..").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn process_args_hold_the_full_command() {
         let me = proc_args(std::process::id().into()).unwrap();

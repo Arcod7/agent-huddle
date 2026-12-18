@@ -30,9 +30,10 @@ mod polled {
 
     fn pointer_outside(w: &WebviewWindow) -> Option<bool> {
         let (x0, y0, x1, y1) = (*PANEL.lock().unwrap())?;
-        let primary_scale = w.primary_monitor().ok()??.scale_factor();
-        let pointer = w.cursor_position().ok()?.to_logical::<f64>(primary_scale);
-        let origin = w.inner_position().ok()?.to_logical::<f64>(w.scale_factor().ok()?);
+        let window_scale = w.scale_factor().ok()?;
+        let pointer_scale = if cfg!(windows) { window_scale } else { w.primary_monitor().ok()??.scale_factor() };
+        let pointer = w.cursor_position().ok()?.to_logical::<f64>(pointer_scale);
+        let origin = w.inner_position().ok()?.to_logical::<f64>(window_scale);
         let (x, y) = (pointer.x - origin.x, pointer.y - origin.y);
         Some(x < x0 - RESIZE_MARGIN || x > x1 + RESIZE_MARGIN || y < y0 - RESIZE_MARGIN || y > y1 + RESIZE_MARGIN)
     }

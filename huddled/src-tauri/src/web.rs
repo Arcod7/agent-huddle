@@ -303,7 +303,7 @@ fn blocking(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
 async fn upload(h: HeaderMap, body: Bytes) -> Response {
     let name = h.get("x-name").and_then(|v| v.to_str().ok()).map(|n| percent_decode(n)).unwrap_or_default();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        let base = env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.cache", env::var("HOME").unwrap_or_default()));
+        let base = env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.cache", huddle_core::config::home()));
         huddle_core::act::save_upload(&Path::new(&base).join("agent-huddle/upload"), &name, &body).map(|p| p.to_string_lossy().into_owned())
     })
     .await
@@ -386,7 +386,7 @@ async fn term(State(w): State<Web>, Query(q): Query<TermQuery>, ws: WebSocketUpg
         return StatusCode::NOT_FOUND.into_response();
     }
     let Ok(name) = remote::term_name(&q.name) else { return StatusCode::BAD_REQUEST.into_response() };
-    let home = env::var("HOME").unwrap_or_default();
+    let home = huddle_core::config::home();
     // The session's folder, else the root, else home: only where a new tab starts, the shell can go anywhere after.
     let cwd = q.id.and_then(|id| find(&w.app, &id).ok()).map(|x| x.cwd).or(r.root.map(|x| huddle_core::launch::expand(&x))).filter(|d| Path::new(d).is_dir()).unwrap_or(home);
     let size = portable_pty::PtySize { cols: q.cols.unwrap_or(80).max(10), rows: q.rows.unwrap_or(24).max(4), pixel_width: 0, pixel_height: 0 };
@@ -405,7 +405,7 @@ async fn shell(mut s: WebSocket, name: String, cwd: String, size: portable_pty::
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     // Same PATH as launch.rs gives tmux: this may start the tmux server that agent sessions later run in.
-    cmd.env("PATH", format!("{}:{}/.local/bin", env::var("PATH").unwrap_or_default(), env::var("HOME").unwrap_or_default()));
+    cmd.env("PATH", format!("{}:{}/.local/bin", env::var("PATH").unwrap_or_default(), huddle_core::config::home()));
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;

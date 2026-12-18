@@ -83,6 +83,18 @@ Wayland clients cannot force their own stacking. Add a window rule: System Setti
 - **Clicks through the empty part**: the window cannot have an input region, so it ignores the mouse while the pointer is away from the panel (checked 20 times a second while shown).
 - **Not there**: global shortcuts, and game mode (use a Focus to silence notifications).
 
+## Windows
+
+`huddle-core/src/windows.rs` holds what differs. It covers Claude Code run natively, not inside WSL, and not Codex.
+
+- **No tmux**: no Reply, no queue, no Jump, no model switch, no web terminal. **New session** and **Resume** start `claude` in a window of their own.
+- **Socket**: a Unix socket too, `%USERPROFILE%\.local\state\agent-huddle\huddle.sock`. Config and state use the same folders as on Linux, under `%USERPROFILE%`.
+- **Paths** are turned to `C:/...` when they come in: the code and the page split them on `/`.
+- **Hooks** are installed without a shell (`args`), so they work with or without Git Bash. The status line needs Git Bash.
+- **Close** stops `claude` and its children at once: Windows cannot ask a console program to end.
+- **Merged** worktrees are listed but never cleaned up: Windows does not tell which program uses a folder.
+- **Notifications** show under Windows PowerShell's name.
+
 ## Tell all agents
 
 ⋯ → **Tell all agents** has two fields. **Send to all** types one message into every session that is at its prompt (in tmux, `Session::takes_broadcast`, the same rule as Reply). Busy sessions get it queued (below), never typed at once: after a permission timeout or a "terminal" answer the card says Working while the terminal still shows the dialog, and the Enter we type would confirm it. Same path as Reply (`send-keys -l`, one line, no control characters) and the same Game mode guard. **Standing instruction** saves `instruction.md` (see `UserPromptSubmit` above); Clear deletes it.

@@ -150,7 +150,7 @@ impl Default for Config {
 }
 
 fn dir() -> String {
-    let base = env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.config", env::var("HOME").unwrap_or_default()));
+    let base = env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.config", home()));
     format!("{base}/agent-huddle")
 }
 
@@ -277,8 +277,16 @@ pub fn remove_value(text: &str, table: &str, key: &str) -> String {
     kept.join("\n") + "\n"
 }
 
+pub fn home() -> String {
+    slashes(env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default())
+}
+
+pub fn slashes(p: String) -> String {
+    if cfg!(windows) { p.replace('\\', "/") } else { p }
+}
+
 pub fn socket() -> String {
-    let dir = env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.local/state/agent-huddle", env::var("HOME").unwrap_or_default()));
+    let dir = env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.local/state/agent-huddle", home()));
     format!("{dir}/huddle.sock")
 }
 
@@ -418,6 +426,7 @@ mod tests {
         assert_eq!(remove_value("sound = true\n", "", "sound_done"), "sound = true\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn sounds_listed_and_validated() {
         let root = env::temp_dir().join(format!("huddle-sounds-{}", std::process::id()));
@@ -493,6 +502,7 @@ mod tests {
         assert_eq!(parse("game_mode = false\n"), (Config { game_mode: false, ..Config::default() }, vec![]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn dictate_command_key() {
         assert_eq!(parse("").0.dictate_command, None);

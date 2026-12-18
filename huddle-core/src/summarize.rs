@@ -139,7 +139,7 @@ pub fn state_bullet(t: &str) -> String {
 /// Run `prog args`, feed `input` on stdin, return stdout. Killed and reaped after `timeout`.
 /// cwd is the system temp dir so no project is touched.
 pub fn run(prog: &str, args: &[&str], input: &str, timeout: Duration) -> Result<String, String> {
-    let mut c = Command::new(prog).args(args).current_dir(std::env::temp_dir())
+    let mut c = crate::act::quiet(&mut Command::new(prog)).args(args).current_dir(std::env::temp_dir())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{prog}: {e}"))?;
     let (mut i, mut o, mut e) = (c.stdin.take().unwrap(), c.stdout.take().unwrap(), c.stderr.take().unwrap());
     let data = input.to_string();

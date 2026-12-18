@@ -2,7 +2,7 @@
 use huddle_core::config;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use huddle_core::net::UnixStream;
 use std::{env, process, sync::mpsc, thread, time::{Duration, Instant}};
 
 const TIMEOUT: Duration = Duration::from_millis(50);
@@ -92,17 +92,17 @@ fn build() -> Option<(Vec<u8>, Option<Duration>, Value, Value)> {
     o.insert("event".into(), env::args().nth(1).map_or(Value::Null, Value::from));
     o.insert("request_id".into(), json!(format!("{}-{}", process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()))));
     // Codex's shared app-server daemon runs hooks for every session: its pane, terminal and pid are not this session's.
-    let shared = codex() && huddle_core::act::proc_args(std::os::unix::process::parent_id().into()).is_some_and(|c| c.contains("app-server-daemon"));
+    let parent = huddle_core::act::own_parent();
+    let shared = codex() && parent.and_then(huddle_core::act::proc_args).is_some_and(|c| c.contains("app-server-daemon"));
     let var = |k| if shared { Value::Null } else { var(k) };
     o.insert("tmux_pane".into(), var("TMUX_PANE"));
     o.insert("term_program".into(), var("TERM_PROGRAM"));
     // Codex inherits this variable when started from a Claude Code shell: only Claude's own value counts.
     o.insert("attended".into(), if codex() { Value::Null } else { var("CLAUDE_CODE_SESSION_ATTENDED") }); // "0" = `claude --bg`
     o.insert("agent".into(), if codex() { "codex".into() } else { Value::Null });
-    o.insert("ppid".into(), if shared { Value::Null } else { json!(std::os::unix::process::parent_id()) });
-    if !o.contains_key("cwd") {
-        o.insert("cwd".into(), env::current_dir().ok().map_or(Value::Null, |p| p.to_string_lossy().into()));
-    }
+    o.insert("ppid".into(), if shared { Value::Null } else { json!(parent) });
+    let cwd = o.get("cwd").and_then(Value::as_str).map(String::from).or_else(|| env::current_dir().ok().map(|p| p.to_string_lossy().into()));
+    o.insert("cwd".into(), cwd.map_or(Value::Null, |d| config::slashes(d).into()));
     let mut line = serde_json::to_vec(&v).ok()?;
     line.push(b'\n');
     Some((line, wait.map(|w| w.0), input, sugg))
@@ -160,7 +160,7 @@ fn statusline() -> ! {
     let cmd = match args.iter().position(|a| a == "--prev") {
         Some(i) => args.get(i + 1).cloned(),
         None => {
-            let state = env::var("XDG_STATE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.local/state", env::var("HOME").unwrap_or_default()));
+            let state = env::var("XDG_STATE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.local/state", config::home()));
             std::fs::read_to_string(format!("{state}/agent-huddle/statusline.prev.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("command")?.as_str().map(String::from))
         }
     };

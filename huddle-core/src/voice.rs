@@ -5,7 +5,7 @@ use std::{env, fs, path::PathBuf, time::SystemTime};
 
 /// `<XDG_DATA_HOME or ~/.local/share>/whisrs/agents.json`.
 pub fn agents_path() -> PathBuf {
-    let base = env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", env::var("HOME").unwrap_or_default()));
+    let base = env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", crate::config::home()));
     PathBuf::from(base).join("whisrs/agents.json")
 }
 

@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/4554f50c-bace-4068-b695-b344a007b504
 
 Each agent gets a card and a little mascot. When one needs you (a permission, a question, a plan to approve), you answer from the widget, without leaving your editor or your game.
 
-Runs on Linux (Wayland or X11), best on KDE Plasma, and on macOS. Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Not affiliated with Anthropic.
+Runs on Linux (Wayland or X11), best on KDE Plasma, on macOS and on Windows 11. Needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Not affiliated with Anthropic.
 
 ## Features
 
@@ -53,6 +53,17 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.huddle.agent.plist
 ```
 
 The widget has no Dock icon: show, hide or quit it from the menu bar. Global shortcuts and game mode are KDE only. [More on macOS](docs/HOW-IT-WORKS.md#macos).
+
+### Windows
+
+Needs the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (C++ workload), Rust, Node 22+, `pnpm`, Python 3 and Git for Windows.
+
+```powershell
+git clone https://github.com/Djangss/agent-huddle; cd agent-huddle
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+Show, hide or quit the widget from the tray. Replying and jumping to a terminal need tmux, which Windows does not have: permissions, questions and plans are answered from the widget, the rest in the terminal. To remove everything: `scripts\install.ps1 -Uninstall`. [More on Windows](docs/HOW-IT-WORKS.md#windows).
 
 ## Use it
 
