@@ -617,6 +617,13 @@ async fn open_shell(app: AppHandle, id: Option<String>, cmd: Option<String>, go:
 #[tauri::command]
 async fn say(app: AppHandle, id: String, text: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(e) = huddle_core::commands::opens_menu(&text) {
+            return Err(e);
+        }
+        // Never queued: switch.rs answers its dialog only while it watches the pane.
+        if let Some((model, effort)) = huddle_core::commands::switch_args(&text) {
+            return set_model(&app, &id, model, effort).map(|_| false);
+        }
         let x = find(&app, &id)?;
         if x.can_queue() && enqueue(&app, &id, &text)? {
             return Ok(true);
@@ -935,6 +942,12 @@ fn broadcast_targets(s: tauri::State<Shared>) -> serde_json::Value {
 #[tauri::command]
 async fn say_all(app: AppHandle, text: String) -> Result<serde_json::Value, String> {
     act::clean_reply(&text)?; // a bad message fails once, not once per session
+    if let Some(e) = huddle_core::commands::opens_menu(&text) {
+        return Err(e);
+    }
+    if huddle_core::commands::switch_args(&text).is_some() {
+        return Err("switch models one session at a time".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         gate(&app)?;
         let (to, busy) = reach(&app.state::<Shared>().lock().unwrap());
