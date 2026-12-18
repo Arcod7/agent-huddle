@@ -1073,6 +1073,28 @@ fn get_recent(r: tauri::State<Recents>) -> Vec<Session> {
     r.0.lock().unwrap().clone()
 }
 
+fn names_file() -> PathBuf {
+    state_file().with_file_name("names.json")
+}
+
+#[tauri::command]
+fn get_names() -> HashMap<String, String> {
+    fs::read(names_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn rename_agent(app: AppHandle, id: String, name: String) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap();
+    let mut all = get_names();
+    match huddle_core::agent_name(&name) {
+        Some(n) => all.insert(id, n),
+        None => all.remove(&id),
+    };
+    write_atomic(&names_file(), &serde_json::to_vec(&all).unwrap_or_default());
+    let _ = app.emit("names", all);
+}
+
 fn launched_file() -> PathBuf {
     state_file().with_file_name("launched")
 }
@@ -1493,7 +1515,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![get_sessions, slash_commands, get_usage, answer, jump, get_dictate, dictate, talk, say, unqueue, send_ci, set_ci_auto, send_review, merge_pr, changes, loose_ends, hide_loose, say_all, broadcast_targets, get_instruction, set_instruction, save_paste, open_shell, close_session, get_muted, toggle_mute, get_theme, get_settings, set_setting, list_sounds, set_sound, preview_sound, open_config, get_filter, set_filter, get_size, size_step, set_hit_area, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, get_recent, summarize, digest, demo_mode, home_dir, clean_merged, story])
+        .invoke_handler(tauri::generate_handler![get_sessions, slash_commands, get_usage, answer, jump, get_dictate, dictate, talk, say, unqueue, send_ci, set_ci_auto, send_review, merge_pr, changes, loose_ends, hide_loose, say_all, broadcast_targets, get_instruction, set_instruction, save_paste, open_shell, close_session, get_muted, toggle_mute, get_theme, get_settings, set_setting, list_sounds, set_sound, preview_sound, open_config, get_filter, set_filter, get_size, size_step, set_hit_area, get_flag, set_flag, open_url, recent_dirs, complete_path, new_session, get_recent, summarize, digest, demo_mode, home_dir, clean_merged, story, get_names, rename_agent])
         .setup(move |app| {
             let h = app.handle().clone();
             #[cfg(target_os = "macos")]

@@ -84,6 +84,10 @@ Wayland clients cannot force their own stacking. Add a window rule: System Setti
 - **Clicks through the empty part**: the window cannot have an input region, so it ignores the mouse while the pointer is away from the panel (checked 20 times a second while shown).
 - **Not there**: global shortcuts, and game mode (use a Focus to silence notifications).
 
+## Agent names
+
+Each session gets a name computed from its id. Right-click a card > **Rename** to change it (24 characters, empty for the default); kept in the state dir as `names.json`, so a resumed session keeps it.
+
 ## Tell all agents
 
 ⋯ → **Tell all agents** has two fields. **Send to all** types one message into every session that is at its prompt (in tmux, or in iTerm or Terminal on macOS, `Session::takes_broadcast`, the same rule as Reply). Busy sessions get it queued (below), never typed at once: after a permission timeout or a "terminal" answer the card says Working while the terminal still shows the dialog, and the Enter we type would confirm it. Same path as Reply (`send-keys -l`, one line, no control characters) and the same Game mode guard. **Standing instruction** saves `instruction.md` (see `UserPromptSubmit` above); Clear deletes it.

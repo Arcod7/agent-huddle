@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 /// The events the app emits that a browser also shows.
-const EVENTS: [&str; 6] = ["sessions", "toast", "triage", "usage", "config", "theme"];
+const EVENTS: [&str; 7] = ["sessions", "names", "toast", "triage", "usage", "config", "theme"];
 
 #[derive(Clone)]
 struct Web {
@@ -254,6 +254,11 @@ fn blocking(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
             set_filter(arg(a, "on")?);
             Ok(Value::Null)
         },
+        "get_names" => ok(get_names()),
+        "rename_agent" => {
+            rename_agent(app.clone(), arg(a, "id")?, arg(a, "name")?);
+            Ok(Value::Null)
+        }
         "get_flag" => ok(get_flag(arg(a, "name")?)),
         "set_flag" => {
             set_flag(arg(a, "name")?, arg(a, "on")?);

@@ -11,7 +11,6 @@
   import { copyCode, openLink, openPath } from "./md";
   import { byProject, type Group } from "./groups";
   import Mascot from "./Mascot.svelte";
-  import { nick } from "./names";
   import Menu from "./Menu.svelte";
   import Row from "./Row.svelte";
   import InboxRow from "./InboxRow.svelte";
@@ -33,7 +32,7 @@
   import { typable, type LooseView, type Session, type Usage } from "./types";
   import { oldestNeed, settled } from "./mood";
   import { skip, syncQueue } from "./triage";
-  import { ui } from "./ui.svelte";
+  import { called, ui } from "./ui.svelte";
   import { canMic } from "./voice";
 
   let sessions = $state<Session[]>([]);
@@ -346,7 +345,9 @@
       syncPush();
     }
     const off = web ? watchOnline((up) => ((down = !up), up && termCheck())) : () => {};
-    const un = [listen<Record<string, string>>("theme", (e) => theme(e.payload)), listen<Session[]>("sessions", (e) => setSessions(e.payload)), listen<Usage>("usage", (e) => (usage = e.payload)), listen<boolean>("muted", (e) => (muted = e.payload)), listen<boolean>("shown", (e) => (shown = e.payload)), listen<string>("size", (e) => (ui.size = e.payload)), listen<string | null>("recording", (e) => (ui.rec = e.payload)), listen<string>("toast", (e) => fail(e.payload)), listen("triage", openTriage), ...(web ? [] : [getCurrentWebview().onDragDropEvent((e) => e.payload.type === "drop" && dropped(e.payload.paths, e.payload.position))])];
+    const names = (n: Record<string, string>) => (ui.names = n);
+    invoke<Record<string, string>>("get_names").then(names, () => {});
+    const un = [listen<Record<string, string>>("names", (e) => names(e.payload)), listen<Record<string, string>>("theme", (e) => theme(e.payload)), listen<Session[]>("sessions", (e) => setSessions(e.payload)), listen<Usage>("usage", (e) => (usage = e.payload)), listen<boolean>("muted", (e) => (muted = e.payload)), listen<boolean>("shown", (e) => (shown = e.payload)), listen<string>("size", (e) => (ui.size = e.payload)), listen<string | null>("recording", (e) => (ui.rec = e.payload)), listen<string>("toast", (e) => fail(e.payload)), listen("triage", openTriage), ...(web ? [] : [getCurrentWebview().onDragDropEvent((e) => e.payload.type === "drop" && dropped(e.payload.paths, e.payload.position))])];
     return () => (off(), un.forEach((p) => void p.then((f) => f())));
   });
 </script>
@@ -393,7 +394,7 @@
     {#if needN && !desk}<button class="need-count" class:pill={needN > 1} title={needN > 1 ? "Answer them one by one (f)" : "Open it"} onclick={() => (needN > 1 ? openTriage() : (sel = sessions.find(isNeed)?.id ?? null))}>{needN} need{needN === 1 ? "s" : ""} you</button>{/if}
     <span class="spacer" data-tauri-drag-region></span>
     <!-- the family: one static mini per session (under 24 px: never animated, no CPU) -->
-    {#if order.length}<span class="family" data-tauri-drag-region>{#each order as x (x.id)}<Mascot id={x.id} state={x.state} size={x.state === "working" ? 21 : 18} title={`${nick(x.id)} · ${x.task ? `${x.dir} · ${x.task}` : x.dir}`} />{/each}</span>{/if}
+    {#if order.length}<span class="family" data-tauri-drag-region>{#each order as x (x.id)}<Mascot id={x.id} state={x.state} size={x.state === "working" ? 21 : 18} title={`${called(x.id)} · ${x.task ? `${x.dir} · ${x.task}` : x.dir}`} />{/each}</span>{/if}
     {#if !desk}<Menu
       {fail}
       {muted}
@@ -523,7 +524,7 @@
 {#snippet strip(q: string[])}
   <div class="triage" data-sid={q[0]}>
     <b>{handled + 1} / {handled + q.length}</b>
-    <span class="next">{#each q.slice(1, 6) as id (id)}<Mascot {id} state={sessions.find((x) => x.id === id)?.state ?? "waiting"} size={22} title={nick(id)} />{/each}</span>
+    <span class="next">{#each q.slice(1, 6) as id (id)}<Mascot {id} state={sessions.find((x) => x.id === id)?.state ?? "waiting"} size={22} title={called(id)} />{/each}</span>
     <span class="keys">a allow · d deny · 1-9 pick · Enter send · s skip · t terminal · Esc leave</span>
   </div>
 {/snippet}

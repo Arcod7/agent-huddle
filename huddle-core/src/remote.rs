@@ -57,6 +57,7 @@ pub const COMMANDS: &[&str] = &[
     "unqueue", "changes", "loose_ends", "hide_loose",
     // Slash commands of a session (#184): names and descriptions only.
     "slash_commands",
+    "get_names", "rename_agent",
     // CI of the agent's PR (#151): a fixed message typed like `say`, and its switch.
     "send_ci", "set_ci_auto",
     // Its review comments (#152): the ones chosen by id, quoted by the daemon.

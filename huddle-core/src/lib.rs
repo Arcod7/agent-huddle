@@ -934,6 +934,11 @@ pub fn add_placeholder(sessions: &mut Vec<Session>, name: &str, dir: &str, pane:
     sessions.push(x);
 }
 
+pub fn agent_name(typed: &str) -> Option<String> {
+    let name: String = typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(24).collect();
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// Fold one hook event into the session list. Unknown sessions are created on first sight.
 pub fn apply(sessions: &mut Vec<Session>, ev: &Value, now: u64) {
     let Some(id) = s(ev, "session_id") else { return };

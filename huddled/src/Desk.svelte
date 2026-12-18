@@ -8,7 +8,6 @@
   import Footer from "./Footer.svelte";
   import Mascot from "./Mascot.svelte";
   import { md } from "./md";
-  import { nick } from "./names";
   import AgentTag from "./AgentTag.svelte";
   import Perm from "./Perm.svelte";
   import Prs from "./Prs.svelte";
@@ -22,7 +21,7 @@
   import Todo from "./Todo.svelte";
   import { invoke } from "./transport";
   import type { Session, Turn } from "./types";
-  import { ui } from "./ui.svelte";
+  import { called, ui } from "./ui.svelte";
   // One agent on the desktop web page: where its work is, what it did message by message, and the reply field.
   // Made again for each agent (keyed by the parent). `tools`: the parent's buttons, at the end of the header.
   let { s, answer, flash, fail, tools }: { s: Session; answer: (id: string, choice: string) => void; flash?: string; fail: (e: unknown) => void; tools: Snippet } = $props();
@@ -177,7 +176,7 @@
 <div class="detail desk-detail" data-drop={s.id} data-session={s.id} data-menu={s.id} data-need={need?.icon}>
   <div class="top">
     <div class="who">
-      <h2>{nick(s.id)} <AgentTag {s} /> <span>{s.task ?? s.dir}</span></h2>
+      <h2>{called(s.id)} <AgentTag {s} /> <span>{s.task ?? s.dir}</span></h2>
       <div class="sub"><span class="dir" title={s.cwd}>{s.dir}</span><Refs issue={s.issue} pr={s.pr} view={s.pr_watch.view} {fail} />{#if flash}<b class="flash">{flash}</b>{/if}</div>
     </div>
     <Footer {s} {fail} refs={false} />
@@ -250,7 +249,7 @@
   <div class="rep">
     <div class="column">
       <Queued {s} {fail} />
-      {#if v.reply}<Reply {s} {fail} multi focus={ui.reply === s.id} hint={s.pending ? "Request open above: sent when this turn ends" : s.state === "working" ? "Working: sent when this turn ends" : `Reply to ${nick(s.id)}…`} />
+      {#if v.reply}<Reply {s} {fail} multi focus={ui.reply === s.id} hint={s.pending ? "Request open above: sent when this turn ends" : s.state === "working" ? "Working: sent when this turn ends" : `Reply to ${called(s.id)}…`} />
       {:else}<p class="note">Not in tmux, iTerm or Terminal: answer this agent in its terminal.</p>{/if}
     </div>
   </div>

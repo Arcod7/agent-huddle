@@ -20,14 +20,13 @@
   import Queued from "./Queued.svelte";
   import Reply from "./Reply.svelte";
   import Summary from "./Summary.svelte";
-  import { nick } from "./names";
   import AgentTag from "./AgentTag.svelte";
   import type { Session, State } from "./types";
-  import { ui } from "./ui.svelte";
+  import { called, ui } from "./ui.svelte";
   let { s, answer, flash, fail }: { s: Session; answer: (id: string, choice: string) => void; flash?: string; fail?: (e: unknown) => void } = $props();
   const need = $derived(s.chips[0]?.family === "need" ? s.chips[0] : null);
   const where = $derived(s.voice ?? (s.task ? `${s.dir} · ${s.task}` : s.dir));
-  const title = $derived(`${nick(s.id)} · ${where}`);
+  const title = $derived(`${called(s.id)} · ${where}`);
   const v = $derived(detailView(s));
   // The last exchange's reply is in the main area only on the reply bubble.
   const history = $derived((v.bubble === "reply" ? s.exchanges.slice(0, -1) : s.exchanges).toReversed());
@@ -63,7 +62,7 @@
 
 <div class="detail" data-drop={s.id} data-session={s.id} data-need={need?.icon} in:fly={{ x: 24, duration: quiet() ? 0 : 150, easing: cubicOut }}>
   <div class="top">
-    <div class="name"><b class="nick">{nick(s.id)}</b> <AgentTag {s} /> <span class="where">{where}</span></div>
+    <div class="name"><b class="nick">{called(s.id)}</b> <AgentTag {s} /> <span class="where">{where}</span></div>
     {#if s.issue || s.pr}<div class="refs"><Refs issue={s.issue} pr={s.pr} view={s.pr_watch.view} full {fail} /></div>{/if}
     <!-- Capture phase: the mascot stops its own click (petting), and clicking it also brings its own words back. -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

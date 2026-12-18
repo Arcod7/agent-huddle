@@ -53,6 +53,7 @@ function connect(attempt = 0, dropped = false) {
     status.forEach((f) => f(true));
     // Events carry full snapshots, so a missed one is fixed by fetching the list again.
     if (dropped) fresh();
+    if (dropped) webInvoke("get_names").then((p) => listeners.get("names")?.forEach((f) => f({ payload: p })), () => {});
     if (dropped) webInvoke("get_sessions").then((p) => listeners.get("sessions")?.forEach((f) => f({ payload: p })), () => {});
   };
   ws.onmessage = (m) => {

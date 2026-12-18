@@ -1005,3 +1005,10 @@ fn codex_tail_sets_codex_limits_only() {
     apply_codex_tail(&mut u, "no token_count here", 8);
     assert_eq!(u.codex_five_hour.unwrap().at, 7);
 }
+
+#[test]
+fn an_agent_name_is_one_short_line_and_blank_restores_the_default() {
+    assert_eq!(huddle_core::agent_name("  Lucy \n panel ").as_deref(), Some("Lucy panel"));
+    assert_eq!(huddle_core::agent_name(&"é".repeat(40)).unwrap().chars().count(), 24);
+    assert_eq!(huddle_core::agent_name(" \t "), None);
+}

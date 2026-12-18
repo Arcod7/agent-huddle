@@ -4,9 +4,12 @@
   import Icon from "./Icon.svelte";
   import { hitArea } from "./hit";
   import type { Session } from "./types";
+  import { called } from "./ui.svelte";
   // Right-click menu of one session's actions, at the pointer. Close takes a second click, like the card's ✕.
   let { s, x, y, done, fail }: { s: Session; x: number; y: number; done: () => void; fail: (e: unknown) => void } = $props();
   let sure = $state(false);
+  let name = $state<string | null>(null);
+  const rename = (e: SubmitEvent) => (e.preventDefault(), run(invoke("rename_agent", { id: s.id, name: name ?? "" })));
   let left = $state(0), top = $state(0);
   const run = (p: Promise<unknown>) => (done(), p.catch(fail));
   const copy = (t: string) => run(navigator.clipboard.writeText(t));
@@ -25,6 +28,8 @@
 <div class="shade" onclick={done} oncontextmenu={(e) => (e.preventDefault(), done())}></div>
 <div class="pop ctx" role="menu" style:left="{left}px" style:top="{top}px" {@attach place}>
   {#if !web}<button onclick={() => run(invoke("jump", { id: s.id }))}><Icon name="arrow-top-right-on-square" size={14} /> {s.voice ? "Attach in tmux" : "Jump to terminal"}</button>{/if}
+  {#if name === null}<button onclick={() => (name = called(s.id))}><Icon name="pencil-square" size={14} /> Rename</button>
+  {:else}<form onsubmit={rename}><input bind:value={name} maxlength="24" aria-label="Agent name" placeholder="Empty: default name" {@attach (el) => (el.focus(), el.select())} /><button>Save</button></form>{/if}
   {#if !s.voice}
     {#if !web}<button onclick={() => run(invoke("open_shell", { id: s.id, cmd: null, go: false }))}><Icon name="command-line" size={14} /> Open terminal here</button>{/if}
     <button onclick={() => run(invoke("new_session", { dir: s.cwd, model: "", prompt: "", agent: s.agent }))}><Icon name="document-duplicate" size={14} /> Duplicate (new session here)</button>
@@ -39,5 +44,7 @@
   .ctx { position: fixed; z-index: 30; min-width: 190px; background: var(--card); border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; flex-direction: column; }
   button { display: flex; align-items: center; gap: 8px; background: none; border: 0; color: var(--text); font: inherit; font-size: 12px; text-align: left; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
   button:hover { background: #333; }
+  form { display: flex; gap: 4px; padding: 4px 8px; }
+  input { flex: 1; min-width: 0; background: #111; color: var(--text); border: 1px solid #333; border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 12px; }
   .danger.sure { color: var(--red, #f87171); font-weight: 600; }
 </style>
