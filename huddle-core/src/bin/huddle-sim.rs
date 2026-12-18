@@ -2,7 +2,8 @@
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::{env, io::{BufRead, BufReader, Write}, os::unix::net::UnixStream, thread, thread::sleep, time::Duration};
+use huddle_core::net::UnixStream;
+use std::{env, io::{BufRead, BufReader, Write}, thread, thread::sleep, time::Duration};
 
 // Any other event from a session would supersede its open dialog, so the loops pause it (sim-0: permission, sim-1 / demo sim-2: question).
 static ASKING: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];

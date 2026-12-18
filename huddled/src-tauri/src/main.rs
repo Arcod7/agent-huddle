@@ -1,11 +1,15 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use huddle_core::act::{self, Game, Target};
 use huddle_core::demo;
 use huddle_core::git;
 use huddle_core::keys;
 use huddle_core::config::{self, clamp_size, Config, Size};
 use huddle_core::launch;
+use huddle_core::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use huddle_core::macos;
 use huddle_core::pr;
+use huddle_core::private;
 use huddle_core::story::{self, Stories};
 use huddle_core::summarize::{self, Cache};
 use huddle_core::voice::{self, agents_path, Voices};
@@ -13,7 +17,6 @@ use huddle_core::{push_recent, write_atomic, add_placeholder, apply, apply_codex
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -38,7 +41,7 @@ fn now() -> u64 {
 }
 
 fn state_file() -> PathBuf {
-    let home = env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", env::var("HOME").unwrap_or_default()));
+    let home = env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", config::home()));
     PathBuf::from(home).join("agent-huddle/state.json")
 }
 
@@ -46,7 +49,7 @@ fn state_file() -> PathBuf {
 struct Recents(Mutex<Vec<Session>>);
 
 fn projects_dir() -> PathBuf {
-    PathBuf::from(env::var("HOME").unwrap_or_default()).join(".claude/projects")
+    PathBuf::from(config::home()).join(".claude/projects")
 }
 
 fn recent_file() -> PathBuf {
@@ -78,8 +81,7 @@ fn write_config(text: &str) -> std::io::Result<()> {
         fs::create_dir_all(d)?;
     }
     let tmp = p.with_extension("tmp");
-    fs::write(&tmp, text)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?; // may hold [remote] secret
+    private::create(&tmp)?.write_all(text.as_bytes())?; // may hold [remote] secret
     fs::rename(tmp, p)
 }
 
@@ -158,7 +160,8 @@ fn open_config() -> Result<(), String> {
     if !Path::new(&p).exists() {
         write_config("").map_err(|e| e.to_string())?;
     }
-    if cfg!(target_os = "macos") { spawn_quiet(&["open", "-t", &p]) } else { spawn_quiet(&["xdg-open", &p]) }
+    let editor: &[&str] = if cfg!(target_os = "macos") { &["open", "-t"] } else if cfg!(windows) { &["notepad"] } else { &["xdg-open"] };
+    spawn_quiet(command(editor).arg(&p))
 }
 
 fn set_mute(app: &AppHandle, on: bool) {
@@ -309,11 +312,18 @@ fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("only https links".into());
     }
-    spawn_quiet(&[if cfg!(target_os = "macos") { "open" } else { "xdg-open" }, &url])
+    let browser: &[&str] = if cfg!(target_os = "macos") { &["open"] } else if cfg!(windows) { &["rundll32", "url.dll,FileProtocolHandler"] } else { &["xdg-open"] };
+    spawn_quiet(command(browser).arg(&url))
 }
 
-fn spawn_quiet(argv: &[&str]) -> Result<(), String> {
-    let mut c = Command::new(argv[0]).args(&argv[1..]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+fn command(argv: &[&str]) -> Command {
+    let mut c = Command::new(argv[0]);
+    c.args(&argv[1..]);
+    c
+}
+
+fn spawn_quiet(c: &mut Command) -> Result<(), String> {
+    let mut c = act::quiet(c).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     thread::spawn(move || drop(c.wait()));
     Ok(())
 }
@@ -341,7 +351,7 @@ fn play(app: &AppHandle, attention: bool) {
         return;
     }
     let custom = if attention { &cfg.sound_attention } else { &cfg.sound_done };
-    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share"));
+    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(config::home()).join(".local/share"));
     let thock = data.join("agent-huddle/sounds/thock.oga");
     let f = custom.clone().unwrap_or_else(|| match thock.is_file() {
         true => thock.to_string_lossy().into(),
@@ -351,6 +361,14 @@ fn play(app: &AppHandle, attention: bool) {
 }
 
 fn play_file(f: &str, volume: f32) {
+    #[cfg(windows)]
+    let _ = spawn_quiet(&mut huddle_core::windows::play(f, volume));
+    #[cfg(unix)]
+    play_unix(f, volume);
+}
+
+#[cfg(unix)]
+fn play_unix(f: &str, volume: f32) {
     let players: &[&str] = if cfg!(target_os = "macos") { &["afplay"] } else { &["pw-play", "paplay", "canberra-gtk-play"] };
     for &player in players {
         let mut c = Command::new(player);
@@ -360,8 +378,7 @@ fn play_file(f: &str, volume: f32) {
             "paplay" => { c.arg(format!("--volume={}", (volume * 65536.0) as u32)); }
             _ => { c.arg("-f"); }
         }
-        if let Ok(mut child) = c.arg(f).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            thread::spawn(move || drop(child.wait())); // reap: no <defunct> children
+        if spawn_quiet(c.arg(f)).is_ok() {
             return;
         }
     }
@@ -369,8 +386,11 @@ fn play_file(f: &str, volume: f32) {
 
 /// One desktop notification; the child is reaped so no <defunct> is left behind.
 fn notify(title: &str, body: &str) {
-    let argv = if cfg!(target_os = "macos") { macos::notify_argv(title, body) } else { vec!["notify-send", "-a", "Agent Huddle", title, body] };
-    let _ = spawn_quiet(&argv);
+    #[cfg(windows)]
+    let mut c = huddle_core::windows::notify(title, body);
+    #[cfg(unix)]
+    let mut c = command(&if cfg!(target_os = "macos") { macos::notify_argv(title, body) } else { vec!["notify-send", "-a", "Agent Huddle", title, body] });
+    let _ = spawn_quiet(&mut c);
 }
 
 /// Game mode: true when sound and notify-send must stay silent (a fullscreen window is focused).
@@ -507,7 +527,7 @@ fn jump_to(x: &Session) -> Result<(), String> {
     }
     match act::target(x) {
         Target::Tmux(p) => act::jump_tmux(&p),
-        Target::Vscode(cwd) => act::run(Command::new("code").args(["--reuse-window", &cwd])).map(drop),
+        Target::Vscode(cwd) => act::run(Command::new(if cfg!(windows) { "code.cmd" } else { "code" }).args(["--reuse-window", &cwd])).map(drop),
         Target::Unknown => Err("can't locate terminal".into()),
     }
 }
@@ -559,7 +579,7 @@ fn find(app: &AppHandle, id: &str) -> Result<Session, String> {
 #[tauri::command]
 fn slash_commands(app: AppHandle, id: String) -> Result<Vec<huddle_core::commands::Command>, String> {
     let x = find(&app, &id)?;
-    Ok(huddle_core::commands::list(std::path::Path::new(&env::var("HOME").unwrap_or_default()), std::path::Path::new(&x.cwd)))
+    Ok(huddle_core::commands::list(std::path::Path::new(&config::home()), std::path::Path::new(&x.cwd)))
 }
 
 #[tauri::command]
@@ -598,7 +618,7 @@ fn save_paste(req: tauri::ipc::Request) -> Result<String, String> {
 }
 
 fn paste(bytes: &[u8], mime: &str) -> Result<String, String> {
-    let base = env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.cache", env::var("HOME").unwrap_or_default()));
+    let base = env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{}/.cache", config::home()));
     act::save_paste(&Path::new(&base).join("agent-huddle/paste"), bytes, mime).map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -606,7 +626,7 @@ fn paste(bytes: &[u8], mime: &str) -> Result<String, String> {
 #[tauri::command]
 async fn open_shell(app: AppHandle, id: Option<String>, cmd: Option<String>, go: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let cwd = id.and_then(|id| find(&app, &id).ok()).map(|x| x.cwd).filter(|d| Path::new(d).is_dir()).unwrap_or_else(|| env::var("HOME").unwrap_or_default());
+        let cwd = id.and_then(|id| find(&app, &id).ok()).map(|x| x.cwd).filter(|d| Path::new(d).is_dir()).unwrap_or_else(|| config::home());
         act::open_shell(&cwd, cmd.as_deref(), go.unwrap_or(false))
     }).await.map_err(|e| e.to_string())?
 }
@@ -1125,7 +1145,7 @@ fn story(s: tauri::State<Shared>, st: tauri::State<StoryState>, id: String, sinc
 
 #[tauri::command]
 fn home_dir() -> String {
-    env::var("HOME").unwrap_or_default()
+    config::home()
 }
 
 #[tauri::command]
@@ -1157,13 +1177,13 @@ fn close_session(app: AppHandle, s: tauri::State<Shared>, w: tauri::State<Waitin
         let pid = x.ppid.and_then(|q| act::agent_pid(q, act::parent_of, act::proc_comm));
         let wp = act::tmux(&["display-message", "-p", "-t", p, "#{session_windows} #{window_panes}"]).unwrap_or_default();
         match act::close_how(pid, &wp) {
-            act::CloseHow::Pid(pid) => { act::run(Command::new("kill").args(["-TERM", &pid.to_string()]))?; }
+            act::CloseHow::Pid(pid) => act::stop(pid)?,
             act::CloseHow::KillPane => { act::tmux(&["kill-pane", "-t", p])?; }
             act::CloseHow::Refuse => return Err("can't find the agent process (killing the last pane would end the tmux session)".into()),
         }
     } else {
         let pid = x.ppid.and_then(|p| act::agent_pid(p, act::parent_of, act::proc_comm)).ok_or("can't find the agent process")?;
-        act::run(Command::new("kill").args(["-TERM", &pid.to_string()]))?;
+        act::stop(pid)?;
     }
     drop_waiting(&w, &id).map(release);
     record_ended(&app, x); // SessionEnd will find no card by then
@@ -1447,7 +1467,7 @@ fn main() {
     }
     let _ = fs::remove_file(&sock); // stale socket from a crashed run
     let listener = UnixListener::bind(&sock).expect("bind huddle.sock");
-    let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
+    let _ = private::close(Path::new(&sock));
 
     let mut loaded: Vec<Session> = fs::read(state_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     prune(&mut loaded, now());

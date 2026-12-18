@@ -11,7 +11,7 @@
   let found = $state<string[]>([]);
   let busy = $state(false);
   // The one box filters recent projects and, once it looks like a path, completes subdirectories.
-  const isPath = $derived(/^[/~]/.test(dir));
+  const isPath = $derived(/^([/~]|[a-z]:)/i.test(dir));
   const matches = $derived(isPath ? found : recent.filter((d) => d.toLowerCase().includes(dir.toLowerCase())).slice(0, 8));
   $effect(() => {
     if (isPath) invoke<string[]>("complete_path", { typed: dir }).then((f) => (found = f));
@@ -23,7 +23,7 @@
   let subdirs = $state<string[]>([]);
   async function browse(d: string) {
     if (d.startsWith("~")) d = (await homeDir()) + d.slice(1);
-    browsing = d.replace(/\/+$/, "") || "/";
+    browsing = d.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
     subdirs = await invoke<string[]>("complete_path", { typed: browsing === "/" ? "/" : browsing + "/" });
   }
   const up = (d: string) => d.replace(/\/[^/]+$/, "") || "/";
@@ -72,7 +72,7 @@
   </div>
   <input placeholder={agent === "codex" ? "Model (optional, e.g. o3)" : "Model (optional, e.g. haiku)"} bind:value={model} />
   <textarea rows="2" placeholder="First prompt (optional)" bind:value={prompt}></textarea>
-  <button class="go" disabled={busy || !dir.startsWith("/") && !dir.startsWith("~")} onclick={go}>Start {agent === "codex" ? "Codex" : "Claude Code"}</button>
+  <button class="go" disabled={busy || !isPath} onclick={go}>Start {agent === "codex" ? "Codex" : "Claude Code"}</button>
 </div>
 
 <style>

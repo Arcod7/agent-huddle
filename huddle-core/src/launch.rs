@@ -1,6 +1,9 @@
 //! New session: pick a directory, start `claude` (or `codex`) in its own tmux session. Process spawning stays in huddled except `launch`.
-use crate::act::{self, ancestors, current_client, parent_of, raise, tmux};
+use crate::act;
+#[cfg(unix)]
+use crate::act::{ancestors, current_client, parent_of, raise, tmux};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::{env, fs};
 
@@ -86,7 +89,7 @@ pub fn project_cwd(folder: &Path) -> Option<String> {
 /// First `cwd` a transcript records: the directory the session started in, which is where `claude --resume` finds it.
 pub fn transcript_cwd(path: &Path) -> Option<String> {
     let head = act::read_head(path, 16384)?;
-    head.lines().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["cwd"].as_str().map(String::from))
+    head.lines().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["cwd"].as_str().map(|d| crate::config::slashes(d.into())))
 }
 
 /// Where Claude Code keeps session `id`'s transcript: `<projects>/*/<id>.jsonl`. The hook's `transcript_path` is built
@@ -116,8 +119,9 @@ pub fn project_dirs(projects: &Path) -> Vec<(String, u64)> {
 
 /// `~` and `~/x` to the home directory.
 pub fn expand(p: &str) -> String {
+    let p = &crate::config::slashes(p.into());
     match p.strip_prefix('~') {
-        Some(r) if r.is_empty() || r.starts_with('/') => format!("{}{r}", env::var("HOME").unwrap_or_default()),
+        Some(r) if r.is_empty() || r.starts_with('/') => format!("{}{r}", crate::config::home()),
         _ => p.into(),
     }
 }
@@ -126,8 +130,8 @@ pub fn expand(p: &str) -> String {
 pub fn complete(typed: &str) -> Vec<String> {
     let t = expand(typed);
     let (parent, frag) = t.rsplit_once('/').unwrap_or(("", &t));
-    let parent = if parent.is_empty() { "/" } else { parent };
-    let mut v: Vec<String> = fs::read_dir(parent).into_iter().flatten().flatten()
+    let parent = if parent.is_empty() { "/".into() } else { format!("{parent}/") };
+    let mut v: Vec<String> = fs::read_dir(&parent).into_iter().flatten().flatten()
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with(frag) && (!n.starts_with('.') || frag.starts_with('.')))
@@ -196,8 +200,26 @@ pub fn launch(agent: &str, dir: &str, model: &str, prompt: &str, resume: Option<
     if resume.is_some_and(|id| !valid_session_id(id)) {
         return Err("bad session id".into());
     }
+    #[cfg(windows)]
+    return start(agent, dir, model, prompt, resume);
+    #[cfg(unix)]
+    start(agent, dir, model, prompt, resume)
+}
+
+#[cfg(windows)]
+fn start(agent: &str, dir: &str, model: &str, prompt: &str, resume: Option<&str>) -> Result<String, String> {
+    let path = format!("{};{}/.local/bin", env::var("PATH").unwrap_or_default(), crate::config::home());
+    let exe = act::which(&path, agent).ok_or(format!("{agent}.exe not found"))?;
+    let tmux_args = argv(agent, "", dir, model, prompt, resume);
+    let args = tmux_args.iter().skip_while(|a| *a != agent).skip(1).map(String::as_str);
+    crate::windows::console(dir, &std::iter::once(&*exe.to_string_lossy()).chain(args).collect::<Vec<_>>())?;
+    Ok(sanitize(dir))
+}
+
+#[cfg(unix)]
+fn start(agent: &str, dir: &str, model: &str, prompt: &str, resume: Option<&str>) -> Result<String, String> {
     let name = unique(&sanitize(dir), |n| tmux(&["has-session", "-t", &format!("={n}")]).is_ok());
-    let path = format!("{}:{}/.local/bin", env::var("PATH").unwrap_or_default(), env::var("HOME").unwrap_or_default());
+    let path = format!("{}:{}/.local/bin", env::var("PATH").unwrap_or_default(), crate::config::home());
     let a = argv(agent, &name, dir, model, prompt, resume);
     act::run(Command::new("tmux").args(&a).env("PATH", path))?;
     let clients = act::desk_clients().unwrap_or_default();
@@ -278,6 +300,7 @@ mod tests {
         let _ = fs::remove_dir_all(d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn decode() {
         let dirs = ["/home", "/home/alice", "/home/alice/claude-config", "/home/alice/claude"];
@@ -312,7 +335,7 @@ mod tests {
         fs::create_dir_all(d.join("alps/.hid")).unwrap();
         fs::create_dir_all(d.join(".dot")).unwrap();
         fs::write(d.join("alfile"), "").unwrap();
-        let p = d.display().to_string();
+        let p = crate::config::slashes(d.display().to_string());
         assert_eq!(complete(&format!("{p}/al")), [format!("{p}/alpha"), format!("{p}/alps")]);
         assert_eq!(complete(&format!("{p}/")).len(), 2);
         assert_eq!(expand("~x"), "~x");

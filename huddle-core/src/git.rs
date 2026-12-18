@@ -73,7 +73,7 @@ const MAX_UNTRACKED: usize = 50;
 /// `codes`: exit codes that count as success.
 pub(crate) fn out(cmd: &mut Command, secs: u64, codes: &[i32]) -> Result<String, String> {
     use std::io::Read;
-    let mut c = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let mut c = crate::act::quiet(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut pipe = c.stdout.take().ok_or("no stdout")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -272,6 +272,9 @@ fn holds_repo(dir: &Path) -> bool {
 
 /// A process whose current folder is `dir` or below. One of another user cannot be read, and is not seen.
 fn process_in(dir: &Path) -> Result<Option<String>, String> {
+    if cfg!(windows) {
+        return Err("Windows does not tell which program uses a folder".into());
+    }
     if cfg!(target_os = "macos") {
         return crate::macos::process_in(dir);
     }
@@ -446,7 +449,7 @@ pub fn loose_ends(root: &str, path: &str, live: &dyn Fn() -> Vec<String>) -> Res
     Ok((v, merged))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -8,6 +8,7 @@ pub mod keys;
 pub mod launch;
 pub mod macos;
 pub mod pr;
+pub mod private;
 pub mod remote;
 pub mod story;
 pub mod summarize;
@@ -15,6 +16,15 @@ pub mod switch;
 pub mod usage;
 pub use usage::{apply_codex_tail, apply_statusline, Limit, Usage};
 pub mod voice;
+#[cfg(windows)]
+pub mod windows;
+
+pub mod net {
+    #[cfg(unix)]
+    pub use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(windows)]
+    pub use uds_windows::{UnixListener, UnixStream};
+}
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -343,7 +353,7 @@ fn short(t: &str, n: usize) -> String {
 }
 
 fn base(p: &str) -> &str {
-    p.rsplit('/').next().unwrap_or(p)
+    p.rsplit(|c| c == '/' || cfg!(windows) && c == '\\').next().unwrap_or(p)
 }
 
 const STOP: [&str; 29] = [

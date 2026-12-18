@@ -34,7 +34,7 @@ def prev_path():
     state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     return os.path.join(state, "agent-huddle", "statusline.prev.json")
 
-WRAP = re.compile(r"huddle-hook'? statusline")
+WRAP = re.compile(r"huddle-hook(\.exe)?'? statusline")
 
 def wrapper(binary, orig):
     b, o = shlex.quote(binary), shlex.quote(orig)
@@ -52,7 +52,7 @@ def statusline(mode, cfg, binary, wrap):
     sl = cfg.get("statusLine")
     mine = isinstance(sl, dict) and bool(WRAP.search(sl.get("command", "")))
     prev = prev_path()
-    saved = json.load(open(prev)) if os.path.exists(prev) else None
+    saved = json.load(open(prev, encoding="utf-8")) if os.path.exists(prev) else None
     if mode == "uninstall":
         if mine:
             orig = embedded(sl["command"]) or (saved or {}).get("command", "")
@@ -74,19 +74,21 @@ def statusline(mode, cfg, binary, wrap):
     else:
         orig, saved = (sl or {}).get("command", ""), sl or {}
     os.makedirs(os.path.dirname(prev), exist_ok=True)
-    with open(prev, "w") as f:
+    with open(prev, "w", encoding="utf-8", newline="\n") as f:
         json.dump(saved, f, ensure_ascii=False)
     cfg["statusLine"] = {**(sl or {"type": "command"}), "command": wrapper(binary, orig)}
 
 def main(mode, path, binary, wrap=True, codex=False):
     path = os.path.realpath(path)  # settings.json is often a symlink into a dotfiles repo; keep the link
-    cfg = json.load(open(path)) if os.path.exists(path) else {}
+    cfg = json.load(open(path, encoding="utf-8-sig")) if os.path.exists(path) else {}
     hooks = cfg.setdefault("hooks", {})
     events, timeout, tag = (CODEX_EVENTS, CODEX_TIMEOUT, " codex") if codex else (EVENTS, TIMEOUT, "")
     for ev in events:
         groups = hooks.get(ev, [])
         if mode == "install":
             entry = {"type": "command", "command": f"{shlex.quote(binary)} {ev}{tag}", "timeout": timeout.get(ev, 5)}
+            if os.name == "nt" and not codex:
+                entry.update(command=binary, args=[ev])
             mine = [h for g in groups for h in g.get("hooks", []) if ours(h)]
             if mine:
                 mine[0].update(entry)  # upgrade: refresh command/timeout of an older install
@@ -109,7 +111,7 @@ def main(mode, path, binary, wrap=True, codex=False):
             os.remove(path)
         return
     tmp = path + ".huddle-tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)

@@ -1,9 +1,8 @@
-use crate::{act, base, git};
+use crate::{act, base, git, private};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::{env, fs};
+use std::env;
 
 fn ps(field: &str, pid: u64) -> Option<String> {
     act::run(Command::new("ps").args(["-o", field, "-p", &pid.to_string()])).ok().filter(|s| !s.is_empty())
@@ -61,7 +60,7 @@ pub fn terminal(argv: &[&str]) -> Result<(), String> {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let f = env::temp_dir().join(format!("huddle-{}.command", t.as_nanos()));
     let cmd: Vec<String> = argv.iter().map(|a| quote(a)).collect();
-    let mut o = fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&f).map_err(|e| e.to_string())?;
+    let mut o = private::create_new(&f, true).map_err(|e| e.to_string())?;
     write!(o, "#!/bin/sh\nrm -f \"$0\"\nexec {}\n", cmd.join(" ")).map_err(|e| e.to_string())?;
     drop(o);
     act::run(Command::new("open").arg(&f)).map(drop)

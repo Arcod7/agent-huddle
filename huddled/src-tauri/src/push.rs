@@ -4,7 +4,6 @@ use super::*;
 use base64ct::{Base64UrlUnpadded as B64, Encoding};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{atomic::{AtomicU64, AtomicUsize}, LazyLock};
 use web_push_native::{jwt_simple::algorithms::{ECDSAP256PublicKeyLike, ES256KeyPair}, WebPushBuilder};
 
@@ -79,7 +78,7 @@ impl Store {
         let p = file();
         let _ = fs::create_dir_all(p.parent().unwrap());
         let tmp = p.with_extension("tmp");
-        let w = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
+        let w = huddle_core::private::create(&tmp)
             .and_then(|mut f| f.write_all(&serde_json::to_vec(self).unwrap_or_default()));
         if w.is_ok() {
             let _ = fs::rename(tmp, p);
@@ -173,11 +172,11 @@ fn deliver(key: &ES256KeyPair, s: &Sub, msg: &str) -> Result<u16, String> {
         .build(msg)
         .map_err(|e| e.to_string())?;
     let mut c = Command::new("curl");
-    c.args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "15", "-X", "POST", "--data-binary", "@-", "-H", "Urgency: high"]);
+    c.args(["-sS", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{http_code}", "--max-time", "15", "-X", "POST", "--data-binary", "@-", "-H", "Urgency: high"]);
     for (k, v) in req.headers().iter().filter(|(k, _)| *k != "content-length") {
         c.arg("-H").arg(format!("{k}: {}", v.to_str().map_err(|e| e.to_string())?));
     }
-    let mut child = c.arg("--url").arg(req.uri().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
+    let mut child = huddle_core::act::quiet(&mut c).arg("--url").arg(req.uri().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("curl: {e}"))?;
     child.stdin.take().unwrap().write_all(req.body()).map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| format!("curl: {}", String::from_utf8_lossy(&out.stderr).trim()))

@@ -47,7 +47,7 @@ pub fn seen(screen: &str, cmd: &str) -> Seen {
 
 fn settings_path() -> PathBuf {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    dir.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude")).join("settings.json")
+    dir.unwrap_or_else(|| PathBuf::from(crate::config::home()).join(".claude")).join("settings.json")
 }
 
 /// The settings object; a missing file is an empty one, a broken one is an error (we could not put it back).
@@ -137,7 +137,7 @@ pub struct CodexModel {
 
 /// The models Codex's picker lists, from its own cache (`$CODEX_HOME/models_cache.json`); empty when it is missing.
 pub fn codex_models() -> Vec<CodexModel> {
-    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"));
+    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(crate::config::home()).join(".codex"));
     let v: Value = std::fs::read(home.join("models_cache.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     v["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list").filter_map(|m| Some(CodexModel { slug: m["slug"].as_str()?.into(), name: m["display_name"].as_str()?.into() })).collect()
 }
@@ -215,6 +215,7 @@ mod tests {
         assert_eq!(eff[1].1, "Extra high");
     }
 
+    #[cfg(unix)]
     use serde_json::json;
 
     #[test]
@@ -277,6 +278,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn restores_only_its_key_through_a_symlink() {
         use std::os::unix::fs::PermissionsExt;

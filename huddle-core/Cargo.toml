@@ -8,6 +8,10 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] } # settings.json keeps its key order (switch.rs)
 
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
 [[bin]]
 name = "huddle-sim"
 path = "src/bin/huddle-sim.rs"

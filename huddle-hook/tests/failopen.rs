@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use huddle_core::net::UnixListener;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -66,11 +66,12 @@ fn delivers_enriched_line() {
 
 #[test]
 fn without_a_runtime_dir_the_socket_is_under_home() {
-    let home = format!("/tmp/huddle-home-{}", std::process::id());
+    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+    let home = format!("{}/huddle-home-{}", tmp.display(), std::process::id());
     let dir = format!("{home}/.local/state/agent-huddle");
     std::fs::create_dir_all(&dir).unwrap();
     let l = UnixListener::bind(format!("{dir}/huddle.sock")).unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_huddle-hook")).arg("Stop").env_remove("XDG_RUNTIME_DIR").env("HOME", &home).stdin(Stdio::piped()).spawn().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_huddle-hook")).arg("Stop").env_remove("XDG_RUNTIME_DIR").env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, &home).stdin(Stdio::piped()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(br#"{"session_id":"s1"}"#).unwrap();
     assert!(c.wait().unwrap().success());
     l.set_nonblocking(true).unwrap();
@@ -226,6 +227,7 @@ fn permission_daemon_releases_connection() {
     // Answered elsewhere: the daemon sends an empty line, the terminal prompt shows at once.
     let (out, t) = held("p-release", |l| {
         let (mut c, _) = l.accept().unwrap();
+        BufReader::new(c.try_clone().unwrap()).read_line(&mut String::new()).unwrap();
         writeln!(c).unwrap();
     });
     assert!(out.is_empty() && t < Duration::from_secs(2), "{out:?} {t:?}");

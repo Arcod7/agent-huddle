@@ -1,7 +1,6 @@
 //! Rules for the opt-in remote server (huddled `web.rs`): config, auth, the command allowlist, the path root.
 use std::{
     fs,
-    io::Read,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
 };
@@ -177,7 +176,10 @@ pub fn download_path(root: Option<&str>, cwd: &str, path: &str) -> Result<PathBu
 /// 32 random bytes as 64 lowercase hex chars.
 pub fn new_secret() -> std::io::Result<String> {
     let mut b = [0u8; 32];
-    fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    #[cfg(unix)]
+    std::io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut b)?;
+    #[cfg(windows)]
+    crate::windows::random(&mut b)?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
@@ -248,12 +250,14 @@ mod tests {
         let t = std::env::temp_dir().join(format!("huddle-root-{}", std::process::id()));
         std::fs::create_dir_all(t.join("root/a")).unwrap();
         std::fs::create_dir_all(t.join("out")).unwrap();
+        #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(t.join("out"), t.join("root/link"));
         let root = t.join("root");
         let root = root.to_str().unwrap();
         assert!(in_root(Some(root), &format!("{root}/a")).is_ok());
         assert!(in_root(Some(root), root).is_ok());
         assert!(in_root(Some(root), &format!("{root}/../out")).is_err());
+        #[cfg(unix)]
         assert!(in_root(Some(root), &format!("{root}/link")).is_err());
         assert!(in_root(None, &format!("{root}/a")).is_err());
         assert!(in_root(Some(root), &format!("{root}/a/not-yet")).is_ok()); // missing leaf: its parent decides

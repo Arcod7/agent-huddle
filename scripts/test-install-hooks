@@ -37,6 +37,8 @@ $h install "$s" /y/huddle-hook
 jq -e '(.statusLine.command | contains("/y/huddle-hook statusline --prev x ;"))' "$s" >/dev/null && jq -e '.command == "x"' "$prev" >/dev/null || { echo "upgrade broke the chain"; exit 1; }
 $h uninstall "$s"
 [ "$(jq -S .statusLine "$s")" = "$(echo "$sl" | jq -S .statusLine)" ] || { echo "statusLine not restored"; exit 1; }
+echo "$sl" > "$s"; $h install "$s" C:/x/huddle-hook.exe; $h install "$s" C:/x/huddle-hook.exe; $h uninstall "$s"
+[ "$(jq -S .statusLine "$s")" = "$(echo "$sl" | jq -S .statusLine)" ] || { echo "statusLine not restored from huddle-hook.exe"; exit 1; }
 # no statusLine before: ours is added, uninstall removes the key
 echo '{"a":1}' > "$s"; $h install "$s" /x/huddle-hook
 jq -e '(.statusLine.command | contains("/x/huddle-hook statusline --prev \u0027\u0027 ;"))' "$s" >/dev/null && [ "$(jq -c . "$prev")" = '{}' ] || { echo "fresh statusLine wrong"; exit 1; }

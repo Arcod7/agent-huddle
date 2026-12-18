@@ -160,7 +160,7 @@ mod tests {
         w(&home.join(".claude/commands/hi.md"), "---\ndescription: say hi\n---\n");
         w(&cwd.join(".claude/skills/local/SKILL.md"), "---\ndescription: project skill\n---\n"); // name falls back to the dir
         w(&plug.join("skills/s/SKILL.md"), "---\nname: s\ndescription: from plugin\n---\n");
-        w(&home.join(".claude/plugins/installed_plugins.json"), &format!(r#"{{"plugins":{{"pl@mk":[{{"installPath":"{}"}}]}}}}"#, plug.display()));
+        w(&home.join(".claude/plugins/installed_plugins.json"), &format!(r#"{{"plugins":{{"pl@mk":[{{"installPath":"{}"}}]}}}}"#, plug.display().to_string().replace('\\', "/")));
         let names: Vec<_> = list(&home, &cwd).into_iter().map(|c| c.name).collect();
         for n in ["/mine", "/hi", "/local", "/pl:s", "/compact"] {
             assert!(names.contains(&n.to_string()), "{n} missing in {names:?}");
